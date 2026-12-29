@@ -1,0 +1,64 @@
+---
+source: crates/protocol/tests/convert.rs
+expression: out
+---
+{
+  "model": "gpt-5",
+  "instructions": "Be brief.",
+  "input": [
+    {
+      "type": "message",
+      "role": "user",
+      "content": [
+        {
+          "type": "input_text",
+          "text": "hi"
+        }
+      ]
+    },
+    {
+      "type": "reasoning",
+      "summary": [
+        {
+          "type": "summary_text",
+          "text": "thinking..."
+        }
+      ],
+      "encrypted_content": "enc-xyz"
+    },
+    {
+      "type": "function_call",
+      "call_id": "call_9",
+      "name": "shell",
+      "arguments": "{\"cmd\":\"ls\"}"
+    },
+    {
+      "type": "function_call_output",
+      "call_id": "call_9",
+      "output": "a.txt"
+    }
+  ],
+  "max_output_tokens": 256,
+  "reasoning": {
+    "effort": "low",
+    "summary": "auto"
+  },
+  "include": [
+    "reasoning.encrypted_content"
+  ],
+  "tools": [
+    {
+      "type": "function",
+      "name": "shell",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "cmd": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  ],
+  "store": false
+}

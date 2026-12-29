@@ -1,0 +1,84 @@
+---
+source: crates/protocol/tests/convert.rs
+expression: out
+---
+{
+  "systemInstruction": {
+    "parts": [
+      {
+        "text": "Be helpful."
+      }
+    ]
+  },
+  "contents": [
+    {
+      "role": "user",
+      "parts": [
+        {
+          "text": "What's this?"
+        },
+        {
+          "inlineData": {
+            "mimeType": "image/png",
+            "data": "AAAA"
+          }
+        }
+      ]
+    },
+    {
+      "role": "model",
+      "parts": [
+        {
+          "functionCall": {
+            "name": "lookup",
+            "args": {
+              "q": "x"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "parts": [
+        {
+          "functionResponse": {
+            "name": "lookup",
+            "response": {
+              "output": "result"
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "generationConfig": {
+    "maxOutputTokens": 500,
+    "thinkingConfig": {
+      "includeThoughts": true,
+      "thinkingBudget": 24576
+    }
+  },
+  "tools": [
+    {
+      "functionDeclarations": [
+        {
+          "name": "lookup",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "q": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "toolConfig": {
+    "functionCallingConfig": {
+      "mode": "AUTO"
+    }
+  }
+}

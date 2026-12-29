@@ -1,0 +1,23 @@
+[tools]
+rust = "1.101"
+bun = "1.5"
+node = "22"
+pnpm = "latest"
+
+[env]
+RUST_LOG = "sparrow=info,sparrow_server=info"
+
+[tasks.check]
+run = "cargo check --workspace --exclude sparrow-gui"
+
+[tasks.test]
+run = "cargo test --workspace --exclude sparrow-gui"
+
+[tasks.lint]
+run = "cargo clippy --workspace --exclude sparrow-gui --all-targets -- -D warnings"
+
+[tasks.serve]
+run = "cargo run -p sparrow-cli -- serve"
+
+[tasks.docker-minimal]
+run = "podman build -f docker/Dockerfile --target minimal -t sparrow:minimal ."

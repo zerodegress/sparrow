@@ -1,0 +1,92 @@
+---
+source: crates/protocol/tests/convert.rs
+expression: events
+---
+[
+  {
+    "event": "start",
+    "id": "chatcmpl-1",
+    "model": "gpt-x"
+  },
+  {
+    "event": "block_start",
+    "index": 0,
+    "block": {
+      "type": "thinking"
+    }
+  },
+  {
+    "event": "delta",
+    "index": 0,
+    "delta": {
+      "type": "thinking",
+      "value": "hmm"
+    }
+  },
+  {
+    "event": "block_stop",
+    "index": 0
+  },
+  {
+    "event": "block_start",
+    "index": 1,
+    "block": {
+      "type": "text"
+    }
+  },
+  {
+    "event": "delta",
+    "index": 1,
+    "delta": {
+      "type": "text",
+      "value": "Hello"
+    }
+  },
+  {
+    "event": "delta",
+    "index": 1,
+    "delta": {
+      "type": "text",
+      "value": " world"
+    }
+  },
+  {
+    "event": "block_stop",
+    "index": 1
+  },
+  {
+    "event": "block_start",
+    "index": 2,
+    "block": {
+      "type": "tool_call",
+      "id": "call_a",
+      "name": "f"
+    }
+  },
+  {
+    "event": "delta",
+    "index": 2,
+    "delta": {
+      "type": "tool_args",
+      "value": "{\"x\":1}"
+    }
+  },
+  {
+    "event": "block_stop",
+    "index": 2
+  },
+  {
+    "event": "usage",
+    "usage": {
+      "input_tokens": 7,
+      "output_tokens": 3,
+      "cache_read_tokens": 2,
+      "cache_creation_tokens": 0,
+      "reasoning_tokens": 0
+    }
+  },
+  {
+    "event": "stop",
+    "reason": "tool_use"
+  }
+]

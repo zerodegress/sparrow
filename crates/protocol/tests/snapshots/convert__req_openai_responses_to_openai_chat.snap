@@ -1,0 +1,54 @@
+---
+source: crates/protocol/tests/convert.rs
+expression: out
+---
+{
+  "model": "gpt-5",
+  "messages": [
+    {
+      "role": "system",
+      "content": "Be brief."
+    },
+    {
+      "role": "user",
+      "content": "hi"
+    },
+    {
+      "role": "assistant",
+      "content": null,
+      "tool_calls": [
+        {
+          "id": "call_9",
+          "type": "function",
+          "function": {
+            "name": "shell",
+            "arguments": "{\"cmd\":\"ls\"}"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "tool_call_id": "call_9",
+      "content": "a.txt"
+    }
+  ],
+  "max_tokens": 256,
+  "reasoning_effort": "low",
+  "tools": [
+    {
+      "type": "function",
+      "function": {
+        "name": "shell",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "cmd": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    }
+  ]
+}

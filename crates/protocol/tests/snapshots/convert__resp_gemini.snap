@@ -1,0 +1,37 @@
+---
+source: crates/protocol/tests/convert.rs
+expression: v
+---
+{
+  "candidates": [
+    {
+      "content": {
+        "role": "model",
+        "parts": [
+          {
+            "text": "answer"
+          },
+          {
+            "functionCall": {
+              "name": "t",
+              "args": {
+                "a": 1
+              }
+            }
+          }
+        ]
+      },
+      "finishReason": "STOP",
+      "index": 0
+    }
+  ],
+  "usageMetadata": {
+    "promptTokenCount": 100,
+    "candidatesTokenCount": 15,
+    "thoughtsTokenCount": 5,
+    "cachedContentTokenCount": 40,
+    "totalTokenCount": 120
+  },
+  "modelVersion": "m",
+  "responseId": "[scrubbed]"
+}

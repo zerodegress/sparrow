@@ -1,0 +1,71 @@
+---
+source: crates/protocol/tests/convert.rs
+expression: events
+---
+[
+  {
+    "event": "start",
+    "id": "resp_1",
+    "model": "gpt-5"
+  },
+  {
+    "event": "block_start",
+    "index": 0,
+    "block": {
+      "type": "thinking"
+    }
+  },
+  {
+    "event": "delta",
+    "index": 0,
+    "delta": {
+      "type": "thinking",
+      "value": "plan"
+    }
+  },
+  {
+    "event": "delta",
+    "index": 0,
+    "delta": {
+      "type": "signature",
+      "value": "ENC"
+    }
+  },
+  {
+    "event": "block_stop",
+    "index": 0
+  },
+  {
+    "event": "block_start",
+    "index": 1,
+    "block": {
+      "type": "text"
+    }
+  },
+  {
+    "event": "delta",
+    "index": 1,
+    "delta": {
+      "type": "text",
+      "value": "Hi!"
+    }
+  },
+  {
+    "event": "block_stop",
+    "index": 1
+  },
+  {
+    "event": "usage",
+    "usage": {
+      "input_tokens": 4,
+      "output_tokens": 6,
+      "cache_read_tokens": 0,
+      "cache_creation_tokens": 0,
+      "reasoning_tokens": 2
+    }
+  },
+  {
+    "event": "stop",
+    "reason": "end_turn"
+  }
+]

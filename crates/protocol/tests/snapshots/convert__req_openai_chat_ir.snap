@@ -1,0 +1,76 @@
+---
+source: crates/protocol/tests/convert.rs
+expression: ir
+---
+{
+  "model": "gpt-4.1",
+  "system": [
+    {
+      "type": "text",
+      "text": "Be helpful."
+    }
+  ],
+  "messages": [
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "What's this?"
+        },
+        {
+          "type": "image",
+          "source": {
+            "kind": "base64",
+            "media_type": "image/png",
+            "data": "AAAA"
+          }
+        }
+      ]
+    },
+    {
+      "role": "assistant",
+      "content": [
+        {
+          "type": "tool_call",
+          "id": "call_1",
+          "name": "lookup",
+          "arguments": "{\"q\":\"x\"}"
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "tool_result",
+          "call_id": "call_1",
+          "content": "result",
+          "is_error": false
+        }
+      ]
+    }
+  ],
+  "tools": [
+    {
+      "name": "lookup",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "q": {
+            "type": "string"
+          }
+        },
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      }
+    }
+  ],
+  "tool_choice": {
+    "type": "auto"
+  },
+  "max_tokens": 500,
+  "reasoning": {
+    "effort": "high"
+  },
+  "stream": true
+}

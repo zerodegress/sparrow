@@ -1,0 +1,155 @@
+---
+source: crates/protocol/tests/convert.rs
+expression: frames_to_json(&frames)
+---
+[
+  {
+    "event": null,
+    "data": {
+      "id": "[scrubbed]",
+      "object": "chat.completion.chunk",
+      "created": "[scrubbed]",
+      "model": "client-model",
+      "choices": [
+        {
+          "index": 0,
+          "delta": {
+            "reasoning_content": "hmm",
+            "role": "assistant"
+          },
+          "finish_reason": null
+        }
+      ]
+    }
+  },
+  {
+    "event": null,
+    "data": {
+      "id": "[scrubbed]",
+      "object": "chat.completion.chunk",
+      "created": "[scrubbed]",
+      "model": "client-model",
+      "choices": [
+        {
+          "index": 0,
+          "delta": {
+            "content": "Hello"
+          },
+          "finish_reason": null
+        }
+      ]
+    }
+  },
+  {
+    "event": null,
+    "data": {
+      "id": "[scrubbed]",
+      "object": "chat.completion.chunk",
+      "created": "[scrubbed]",
+      "model": "client-model",
+      "choices": [
+        {
+          "index": 0,
+          "delta": {
+            "content": " world"
+          },
+          "finish_reason": null
+        }
+      ]
+    }
+  },
+  {
+    "event": null,
+    "data": {
+      "id": "[scrubbed]",
+      "object": "chat.completion.chunk",
+      "created": "[scrubbed]",
+      "model": "client-model",
+      "choices": [
+        {
+          "index": 0,
+          "delta": {
+            "tool_calls": [
+              {
+                "index": 0,
+                "id": "call_a",
+                "type": "function",
+                "function": {
+                  "name": "f",
+                  "arguments": ""
+                }
+              }
+            ]
+          },
+          "finish_reason": null
+        }
+      ]
+    }
+  },
+  {
+    "event": null,
+    "data": {
+      "id": "[scrubbed]",
+      "object": "chat.completion.chunk",
+      "created": "[scrubbed]",
+      "model": "client-model",
+      "choices": [
+        {
+          "index": 0,
+          "delta": {
+            "tool_calls": [
+              {
+                "index": 0,
+                "function": {
+                  "arguments": "{\"x\":1}"
+                }
+              }
+            ]
+          },
+          "finish_reason": null
+        }
+      ]
+    }
+  },
+  {
+    "event": null,
+    "data": {
+      "id": "[scrubbed]",
+      "object": "chat.completion.chunk",
+      "created": "[scrubbed]",
+      "model": "client-model",
+      "choices": [
+        {
+          "index": 0,
+          "delta": {},
+          "finish_reason": "tool_calls"
+        }
+      ]
+    }
+  },
+  {
+    "event": null,
+    "data": {
+      "id": "[scrubbed]",
+      "object": "chat.completion.chunk",
+      "created": "[scrubbed]",
+      "model": "client-model",
+      "choices": [],
+      "usage": {
+        "prompt_tokens": 7,
+        "completion_tokens": 3,
+        "total_tokens": 10,
+        "prompt_tokens_details": {
+          "cached_tokens": 2
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      }
+    }
+  },
+  {
+    "event": null,
+    "data": "[DONE]"
+  }
+]

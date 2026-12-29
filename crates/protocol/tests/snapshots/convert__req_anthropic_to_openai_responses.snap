@@ -1,0 +1,68 @@
+---
+source: crates/protocol/tests/convert.rs
+expression: out
+---
+{
+  "model": "claude-sonnet-4-5",
+  "instructions": "You are terse.",
+  "input": [
+    {
+      "type": "message",
+      "role": "user",
+      "content": [
+        {
+          "type": "input_text",
+          "text": "Weather in Paris?"
+        }
+      ]
+    },
+    {
+      "type": "reasoning",
+      "summary": [
+        {
+          "type": "summary_text",
+          "text": "Need the tool."
+        }
+      ],
+      "encrypted_content": "sig-abc"
+    },
+    {
+      "type": "function_call",
+      "call_id": "toolu_1",
+      "name": "get_weather",
+      "arguments": "{\"city\":\"Paris\"}"
+    },
+    {
+      "type": "function_call_output",
+      "call_id": "toolu_1",
+      "output": "18C sunny"
+    }
+  ],
+  "max_output_tokens": 1024,
+  "reasoning": {
+    "effort": "low",
+    "summary": "auto"
+  },
+  "include": [
+    "reasoning.encrypted_content"
+  ],
+  "tools": [
+    {
+      "type": "function",
+      "name": "get_weather",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "city": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "city"
+        ]
+      },
+      "description": "Get weather"
+    }
+  ],
+  "store": false
+}

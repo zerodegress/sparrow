@@ -1,0 +1,162 @@
+---
+source: crates/protocol/tests/convert.rs
+expression: frames_to_json(&frames)
+---
+[
+  {
+    "event": null,
+    "data": {
+      "id": "[scrubbed]",
+      "object": "chat.completion.chunk",
+      "created": "[scrubbed]",
+      "model": "client-model",
+      "choices": [
+        {
+          "index": 0,
+          "delta": {
+            "reasoning_content": "Let me think",
+            "role": "assistant"
+          },
+          "finish_reason": null
+        }
+      ]
+    }
+  },
+  {
+    "event": null,
+    "data": {
+      "id": "[scrubbed]",
+      "object": "chat.completion.chunk",
+      "created": "[scrubbed]",
+      "model": "client-model",
+      "choices": [
+        {
+          "index": 0,
+          "delta": {
+            "content": "Calling."
+          },
+          "finish_reason": null
+        }
+      ]
+    }
+  },
+  {
+    "event": null,
+    "data": {
+      "id": "[scrubbed]",
+      "object": "chat.completion.chunk",
+      "created": "[scrubbed]",
+      "model": "client-model",
+      "choices": [
+        {
+          "index": 0,
+          "delta": {
+            "tool_calls": [
+              {
+                "index": 0,
+                "id": "toolu_9",
+                "type": "function",
+                "function": {
+                  "name": "get_weather",
+                  "arguments": ""
+                }
+              }
+            ]
+          },
+          "finish_reason": null
+        }
+      ]
+    }
+  },
+  {
+    "event": null,
+    "data": {
+      "id": "[scrubbed]",
+      "object": "chat.completion.chunk",
+      "created": "[scrubbed]",
+      "model": "client-model",
+      "choices": [
+        {
+          "index": 0,
+          "delta": {
+            "tool_calls": [
+              {
+                "index": 0,
+                "function": {
+                  "arguments": "{\"city\":"
+                }
+              }
+            ]
+          },
+          "finish_reason": null
+        }
+      ]
+    }
+  },
+  {
+    "event": null,
+    "data": {
+      "id": "[scrubbed]",
+      "object": "chat.completion.chunk",
+      "created": "[scrubbed]",
+      "model": "client-model",
+      "choices": [
+        {
+          "index": 0,
+          "delta": {
+            "tool_calls": [
+              {
+                "index": 0,
+                "function": {
+                  "arguments": "\"Paris\"}"
+                }
+              }
+            ]
+          },
+          "finish_reason": null
+        }
+      ]
+    }
+  },
+  {
+    "event": null,
+    "data": {
+      "id": "[scrubbed]",
+      "object": "chat.completion.chunk",
+      "created": "[scrubbed]",
+      "model": "client-model",
+      "choices": [
+        {
+          "index": 0,
+          "delta": {},
+          "finish_reason": "tool_calls"
+        }
+      ]
+    }
+  },
+  {
+    "event": null,
+    "data": {
+      "id": "[scrubbed]",
+      "object": "chat.completion.chunk",
+      "created": "[scrubbed]",
+      "model": "client-model",
+      "choices": [],
+      "usage": {
+        "prompt_tokens": 15,
+        "completion_tokens": 42,
+        "total_tokens": 57,
+        "prompt_tokens_details": {
+          "cached_tokens": 5
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      }
+    }
+  },
+  {
+    "event": null,
+    "data": "[DONE]"
+  }
+]

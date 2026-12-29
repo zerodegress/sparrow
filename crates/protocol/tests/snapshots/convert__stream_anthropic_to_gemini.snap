@@ -1,0 +1,122 @@
+---
+source: crates/protocol/tests/convert.rs
+expression: frames_to_json(&frames)
+---
+[
+  {
+    "event": null,
+    "data": {
+      "candidates": [
+        {
+          "content": {
+            "role": "model",
+            "parts": [
+              {
+                "text": "Let me think",
+                "thought": true
+              }
+            ]
+          },
+          "index": 0
+        }
+      ],
+      "modelVersion": "client-model",
+      "responseId": "[scrubbed]"
+    }
+  },
+  {
+    "event": null,
+    "data": {
+      "candidates": [
+        {
+          "content": {
+            "role": "model",
+            "parts": [
+              {
+                "text": "",
+                "thought": true,
+                "thoughtSignature": "SIG=="
+              }
+            ]
+          },
+          "index": 0
+        }
+      ],
+      "modelVersion": "client-model",
+      "responseId": "[scrubbed]"
+    }
+  },
+  {
+    "event": null,
+    "data": {
+      "candidates": [
+        {
+          "content": {
+            "role": "model",
+            "parts": [
+              {
+                "text": "Calling."
+              }
+            ]
+          },
+          "index": 0
+        }
+      ],
+      "modelVersion": "client-model",
+      "responseId": "[scrubbed]"
+    }
+  },
+  {
+    "event": null,
+    "data": {
+      "candidates": [
+        {
+          "content": {
+            "role": "model",
+            "parts": [
+              {
+                "functionCall": {
+                  "name": "get_weather",
+                  "args": {
+                    "city": "Paris"
+                  }
+                }
+              }
+            ]
+          },
+          "index": 0
+        }
+      ],
+      "modelVersion": "client-model",
+      "responseId": "[scrubbed]"
+    }
+  },
+  {
+    "event": null,
+    "data": {
+      "candidates": [
+        {
+          "content": {
+            "role": "model",
+            "parts": [
+              {
+                "text": ""
+              }
+            ]
+          },
+          "index": 0,
+          "finishReason": "STOP"
+        }
+      ],
+      "modelVersion": "client-model",
+      "responseId": "[scrubbed]",
+      "usageMetadata": {
+        "promptTokenCount": 15,
+        "candidatesTokenCount": 42,
+        "thoughtsTokenCount": 0,
+        "cachedContentTokenCount": 5,
+        "totalTokenCount": 57
+      }
+    }
+  }
+]

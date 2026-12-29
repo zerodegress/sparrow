@@ -1,0 +1,16 @@
+---
+source: crates/core/src/router.rs
+expression: "(first, second)"
+---
+[
+  [
+    "b:k1:m2",
+    "a:k1:m1",
+    "a:k2:m1"
+  ],
+  [
+    "b:k1:m2",
+    "a:k2:m1",
+    "a:k1:m1"
+  ]
+]

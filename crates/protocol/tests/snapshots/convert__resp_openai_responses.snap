@@ -1,0 +1,56 @@
+---
+source: crates/protocol/tests/convert.rs
+expression: v
+---
+{
+  "id": "[scrubbed]",
+  "object": "response",
+  "created_at": "[scrubbed]",
+  "status": "completed",
+  "model": "m",
+  "output": [
+    {
+      "type": "reasoning",
+      "id": "[scrubbed]",
+      "summary": [
+        {
+          "type": "summary_text",
+          "text": "why"
+        }
+      ],
+      "encrypted_content": "S"
+    },
+    {
+      "type": "message",
+      "id": "[scrubbed]",
+      "status": "completed",
+      "role": "assistant",
+      "content": [
+        {
+          "type": "output_text",
+          "text": "answer",
+          "annotations": []
+        }
+      ]
+    },
+    {
+      "type": "function_call",
+      "id": "[scrubbed]",
+      "status": "completed",
+      "call_id": "call_1",
+      "name": "t",
+      "arguments": "{\"a\":1}"
+    }
+  ],
+  "usage": {
+    "input_tokens": 100,
+    "input_tokens_details": {
+      "cached_tokens": 40
+    },
+    "output_tokens": 20,
+    "output_tokens_details": {
+      "reasoning_tokens": 5
+    },
+    "total_tokens": 120
+  }
+}

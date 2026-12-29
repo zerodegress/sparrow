@@ -1,0 +1,101 @@
+---
+source: crates/protocol/tests/convert.rs
+expression: frames_to_json(&frames)
+---
+[
+  {
+    "event": null,
+    "data": {
+      "candidates": [
+        {
+          "content": {
+            "role": "model",
+            "parts": [
+              {
+                "text": "thinking hard",
+                "thought": true
+              }
+            ]
+          },
+          "index": 0
+        }
+      ],
+      "modelVersion": "client-model",
+      "responseId": "[scrubbed]"
+    }
+  },
+  {
+    "event": null,
+    "data": {
+      "candidates": [
+        {
+          "content": {
+            "role": "model",
+            "parts": [
+              {
+                "text": "Sure."
+              }
+            ]
+          },
+          "index": 0
+        }
+      ],
+      "modelVersion": "client-model",
+      "responseId": "[scrubbed]"
+    }
+  },
+  {
+    "event": null,
+    "data": {
+      "candidates": [
+        {
+          "content": {
+            "role": "model",
+            "parts": [
+              {
+                "functionCall": {
+                  "name": "get_weather",
+                  "args": {
+                    "city": "Rome"
+                  }
+                },
+                "thoughtSignature": "GSIG"
+              }
+            ]
+          },
+          "index": 0
+        }
+      ],
+      "modelVersion": "client-model",
+      "responseId": "[scrubbed]"
+    }
+  },
+  {
+    "event": null,
+    "data": {
+      "candidates": [
+        {
+          "content": {
+            "role": "model",
+            "parts": [
+              {
+                "text": ""
+              }
+            ]
+          },
+          "index": 0,
+          "finishReason": "STOP"
+        }
+      ],
+      "modelVersion": "client-model",
+      "responseId": "[scrubbed]",
+      "usageMetadata": {
+        "promptTokenCount": 12,
+        "candidatesTokenCount": 8,
+        "thoughtsTokenCount": 4,
+        "cachedContentTokenCount": 0,
+        "totalTokenCount": 24
+      }
+    }
+  }
+]

@@ -1,0 +1,73 @@
+---
+source: crates/protocol/tests/convert.rs
+expression: out
+---
+{
+  "systemInstruction": {
+    "parts": [
+      {
+        "text": "Be brief."
+      }
+    ]
+  },
+  "contents": [
+    {
+      "role": "user",
+      "parts": [
+        {
+          "text": "hi"
+        }
+      ]
+    },
+    {
+      "role": "model",
+      "parts": [
+        {
+          "functionCall": {
+            "name": "shell",
+            "args": {
+              "cmd": "ls"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "parts": [
+        {
+          "functionResponse": {
+            "name": "shell",
+            "response": {
+              "output": "a.txt"
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "generationConfig": {
+    "maxOutputTokens": 256,
+    "thinkingConfig": {
+      "includeThoughts": true,
+      "thinkingBudget": 2048
+    }
+  },
+  "tools": [
+    {
+      "functionDeclarations": [
+        {
+          "name": "shell",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "cmd": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

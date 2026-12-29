@@ -1,0 +1,65 @@
+---
+source: crates/protocol/tests/convert.rs
+expression: out
+---
+{
+  "model": "",
+  "system": [
+    {
+      "type": "text",
+      "text": "Answer in French."
+    }
+  ],
+  "messages": [
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "Weather?"
+        }
+      ]
+    },
+    {
+      "role": "assistant",
+      "content": [
+        {
+          "type": "tool_use",
+          "id": "call_get_weather_1",
+          "name": "get_weather",
+          "input": {
+            "city": "Lyon"
+          }
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "tool_result",
+          "tool_use_id": "call_get_weather_1",
+          "content": "rain"
+        }
+      ]
+    }
+  ],
+  "thinking": {
+    "type": "enabled",
+    "budget_tokens": 1024
+  },
+  "max_tokens": 5120,
+  "tools": [
+    {
+      "name": "get_weather",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "city": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  ]
+}

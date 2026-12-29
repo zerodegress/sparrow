@@ -1,0 +1,69 @@
+---
+source: crates/protocol/tests/convert.rs
+expression: ir
+---
+{
+  "model": "gpt-5",
+  "system": [
+    {
+      "type": "text",
+      "text": "Be brief."
+    }
+  ],
+  "messages": [
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "hi"
+        }
+      ]
+    },
+    {
+      "role": "assistant",
+      "content": [
+        {
+          "type": "thinking",
+          "text": "thinking...",
+          "signature": "enc-xyz"
+        },
+        {
+          "type": "tool_call",
+          "id": "call_9",
+          "name": "shell",
+          "arguments": "{\"cmd\":\"ls\"}"
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "tool_result",
+          "call_id": "call_9",
+          "content": "a.txt",
+          "is_error": false
+        }
+      ]
+    }
+  ],
+  "tools": [
+    {
+      "name": "shell",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "cmd": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  ],
+  "max_tokens": 256,
+  "reasoning": {
+    "effort": "low"
+  },
+  "stream": false
+}

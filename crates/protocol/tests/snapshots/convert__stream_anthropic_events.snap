@@ -1,0 +1,100 @@
+---
+source: crates/protocol/tests/convert.rs
+expression: events
+---
+[
+  {
+    "event": "start",
+    "id": "msg_1",
+    "model": "claude-x"
+  },
+  {
+    "event": "block_start",
+    "index": 0,
+    "block": {
+      "type": "thinking"
+    }
+  },
+  {
+    "event": "delta",
+    "index": 0,
+    "delta": {
+      "type": "thinking",
+      "value": "Let me think"
+    }
+  },
+  {
+    "event": "delta",
+    "index": 0,
+    "delta": {
+      "type": "signature",
+      "value": "SIG=="
+    }
+  },
+  {
+    "event": "block_stop",
+    "index": 0
+  },
+  {
+    "event": "block_start",
+    "index": 1,
+    "block": {
+      "type": "text"
+    }
+  },
+  {
+    "event": "delta",
+    "index": 1,
+    "delta": {
+      "type": "text",
+      "value": "Calling."
+    }
+  },
+  {
+    "event": "block_stop",
+    "index": 1
+  },
+  {
+    "event": "block_start",
+    "index": 2,
+    "block": {
+      "type": "tool_call",
+      "id": "toolu_9",
+      "name": "get_weather"
+    }
+  },
+  {
+    "event": "delta",
+    "index": 2,
+    "delta": {
+      "type": "tool_args",
+      "value": "{\"city\":"
+    }
+  },
+  {
+    "event": "delta",
+    "index": 2,
+    "delta": {
+      "type": "tool_args",
+      "value": "\"Paris\"}"
+    }
+  },
+  {
+    "event": "block_stop",
+    "index": 2
+  },
+  {
+    "event": "usage",
+    "usage": {
+      "input_tokens": 15,
+      "output_tokens": 42,
+      "cache_read_tokens": 5,
+      "cache_creation_tokens": 0,
+      "reasoning_tokens": 0
+    }
+  },
+  {
+    "event": "stop",
+    "reason": "tool_use"
+  }
+]

@@ -1,0 +1,42 @@
+---
+source: crates/protocol/tests/convert.rs
+expression: v
+---
+{
+  "id": "[scrubbed]",
+  "object": "chat.completion",
+  "created": "[scrubbed]",
+  "model": "m",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "answer",
+        "reasoning_content": "why",
+        "tool_calls": [
+          {
+            "id": "call_1",
+            "type": "function",
+            "function": {
+              "name": "t",
+              "arguments": "{\"a\":1}"
+            }
+          }
+        ]
+      },
+      "finish_reason": "tool_calls"
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 100,
+    "completion_tokens": 20,
+    "total_tokens": 120,
+    "prompt_tokens_details": {
+      "cached_tokens": 40
+    },
+    "completion_tokens_details": {
+      "reasoning_tokens": 5
+    }
+  }
+}

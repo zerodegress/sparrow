@@ -1,0 +1,84 @@
+---
+source: crates/protocol/tests/convert.rs
+expression: frames_to_json(&frames)
+---
+[
+  {
+    "event": null,
+    "data": {
+      "id": "[scrubbed]",
+      "object": "chat.completion.chunk",
+      "created": "[scrubbed]",
+      "model": "client-model",
+      "choices": [
+        {
+          "index": 0,
+          "delta": {
+            "reasoning_content": "plan",
+            "role": "assistant"
+          },
+          "finish_reason": null
+        }
+      ]
+    }
+  },
+  {
+    "event": null,
+    "data": {
+      "id": "[scrubbed]",
+      "object": "chat.completion.chunk",
+      "created": "[scrubbed]",
+      "model": "client-model",
+      "choices": [
+        {
+          "index": 0,
+          "delta": {
+            "content": "Hi!"
+          },
+          "finish_reason": null
+        }
+      ]
+    }
+  },
+  {
+    "event": null,
+    "data": {
+      "id": "[scrubbed]",
+      "object": "chat.completion.chunk",
+      "created": "[scrubbed]",
+      "model": "client-model",
+      "choices": [
+        {
+          "index": 0,
+          "delta": {},
+          "finish_reason": "stop"
+        }
+      ]
+    }
+  },
+  {
+    "event": null,
+    "data": {
+      "id": "[scrubbed]",
+      "object": "chat.completion.chunk",
+      "created": "[scrubbed]",
+      "model": "client-model",
+      "choices": [],
+      "usage": {
+        "prompt_tokens": 4,
+        "completion_tokens": 6,
+        "total_tokens": 10,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 2
+        }
+      }
+    }
+  },
+  {
+    "event": null,
+    "data": "[DONE]"
+  }
+]
