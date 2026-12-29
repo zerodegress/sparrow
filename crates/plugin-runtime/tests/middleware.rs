@@ -14,6 +14,7 @@ fn write_plugin(dir: &TempDir, name: &str, code: &str) -> PluginConfig {
     PluginConfig {
         id: name.split('.').next().unwrap_or("plug").to_string(),
         path: path.display().to_string(),
+        kind: sparrow_core::PluginKind::Auto,
         enabled: true,
         options: serde_json::Map::new(),
     }

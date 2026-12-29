@@ -4,7 +4,96 @@
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
-use sparrow_core::PluginConfig;
+use sparrow_core::{PluginConfig, PluginKind};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PluginCapabilitiesKind {
+    MiddlewareOnly,
+    ProviderOnly,
+    Both,
+}
+
+impl PluginCapabilitiesKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::MiddlewareOnly => "middleware",
+            Self::ProviderOnly => "provider",
+            Self::Both => "both",
+        }
+    }
+
+    pub fn has_middleware(self) -> bool {
+        matches!(self, Self::MiddlewareOnly | Self::Both)
+    }
+
+    pub fn has_provider(self) -> bool {
+        matches!(self, Self::ProviderOnly | Self::Both)
+    }
+}
+
+fn is_middleware_filename(path: &Path) -> bool {
+    let lower = path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_ascii_lowercase();
+    [".middleware.js", ".middleware.mjs", ".gateway.js", ".gateway.mjs"].iter().any(|ext| lower.ends_with(ext))
+}
+
+fn dir_has_host_entry(dir: &Path) -> bool {
+    if let Ok(pkg_text) = std::fs::read_to_string(dir.join("package.json"))
+        && let Ok(pkg) = serde_json::from_str::<Value>(&pkg_text)
+    {
+        if pkg.get("main").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty()) {
+            return true;
+        }
+        if pkg.get("exports").is_some_and(|e| !e.is_null()) {
+            return true;
+        }
+    }
+    ["index.ts", "index.tsx", "index.js", "index.mjs", "index.cjs"].iter().any(|f| dir.join(f).is_file())
+}
+
+fn dir_has_middleware_entry(dir: &Path) -> bool {
+    let Ok(pkg_text) = std::fs::read_to_string(dir.join("package.json")) else {
+        return false;
+    };
+    let Ok(pkg) = serde_json::from_str::<Value>(&pkg_text) else {
+        return false;
+    };
+    let mw = pkg.pointer("/magpie/middleware").and_then(Value::as_str).unwrap_or("");
+    let gw = pkg.pointer("/magpie/gateway").and_then(Value::as_str).unwrap_or("");
+    !mw.trim().is_empty() || !gw.trim().is_empty()
+}
+
+/// Classify whether a plugin runs in the QuickJS middleware runtime, the lazy
+/// Bun OpenCode provider sidecar, or both.
+pub fn classify(cfg: &PluginConfig) -> PluginCapabilitiesKind {
+    match cfg.kind {
+        PluginKind::Middleware => return PluginCapabilitiesKind::MiddlewareOnly,
+        PluginKind::Provider => return PluginCapabilitiesKind::ProviderOnly,
+        PluginKind::Auto => {}
+    }
+    let raw_path = PathBuf::from(&cfg.path);
+    if raw_path.is_file() {
+        return if is_middleware_filename(&raw_path) {
+            PluginCapabilitiesKind::MiddlewareOnly
+        } else {
+            PluginCapabilitiesKind::ProviderOnly
+        };
+    }
+    if raw_path.is_dir() {
+        let has_mw = dir_has_middleware_entry(&raw_path);
+        let has_host = dir_has_host_entry(&raw_path);
+        return match (has_mw, has_host) {
+            (true, true) => PluginCapabilitiesKind::Both,
+            (true, false) => PluginCapabilitiesKind::MiddlewareOnly,
+            (false, true) => PluginCapabilitiesKind::ProviderOnly,
+            (false, false) => PluginCapabilitiesKind::MiddlewareOnly,
+        };
+    }
+    if is_middleware_filename(&raw_path) {
+        PluginCapabilitiesKind::MiddlewareOnly
+    } else {
+        PluginCapabilitiesKind::ProviderOnly
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct DiscoveredPlugin {
@@ -46,9 +135,7 @@ pub fn discover(cfg: &PluginConfig) -> Result<DiscoveredPlugin, String> {
     let options_json = serde_json::to_string(&Value::Object(cfg.options.clone())).unwrap_or_else(|_| "{}".into());
 
     if meta.is_file() {
-        let lower = raw_path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_ascii_lowercase();
-        let valid = [".middleware.js", ".middleware.mjs", ".gateway.js", ".gateway.mjs"].iter().any(|ext| lower.ends_with(ext));
-        if !valid {
+        if !is_middleware_filename(&raw_path) {
             return Err(format!("middleware file {} must end in .middleware.js/.mjs or .gateway.js/.mjs", raw_path.display()));
         }
         let canon = raw_path.canonicalize().map_err(|e| format!("canonicalize {}: {e}", raw_path.display()))?;

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
 use serde_json::{Map, Value, json};
-use sparrow_core::{Engine, Strategy, config, import};
+use sparrow_core::{Engine, PluginKind, Strategy, config, import};
 use sparrow_protocol::Protocol;
 use sparrow_wiring::{AgentKind, ConnectOptions, WiringManager};
 
@@ -37,6 +37,15 @@ enum Cmd {
     Serve {
         #[arg(long, env = "SPARROW_LISTEN")]
         listen: Option<String>,
+        /// Optional Unix domain socket path for local Management API access
+        #[arg(long, env = "SPARROW_UDS")]
+        uds: Option<String>,
+    },
+    /// Probe connectivity to a model or routing group
+    Test {
+        model: String,
+        #[arg(long, default_value = "Reply with ok.")]
+        prompt: String,
     },
     /// Show daemon status
     Status,
@@ -130,6 +139,8 @@ enum PluginCmd {
         path: String,
         #[arg(long)]
         id: Option<String>,
+        #[arg(long, value_parser = parse_plugin_kind, default_value = "auto")]
+        kind: PluginKind,
         /// Plugin option as `key=value` (repeatable; values parsed as JSON when valid)
         #[arg(long = "option")]
         options: Vec<String>,
@@ -144,6 +155,21 @@ enum PluginCmd {
         id: String,
     },
     Strategies,
+    /// Show lazy Bun sidecar status (never spawns Bun)
+    Sidecar,
+    /// Discover OpenCode providers via the Bun sidecar (optionally syncing to config)
+    Providers {
+        #[arg(long)]
+        sync: bool,
+    },
+    /// Save an API key credential for a sidecar plugin provider
+    Auth {
+        provider: String,
+        #[arg(long)]
+        key: String,
+        #[arg(long, default_value = "default")]
+        account: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -201,6 +227,10 @@ fn parse_protocol(s: &str) -> Result<Protocol, String> {
 
 fn parse_strategy(s: &str) -> Result<Strategy, String> {
     Strategy::from_str(s)
+}
+
+fn parse_plugin_kind(s: &str) -> Result<PluginKind, String> {
+    serde_json::from_value(json!(s)).map_err(|_| "expected auto | middleware | provider".into())
 }
 
 fn derive_plugin_id(path: &str) -> String {
@@ -298,7 +328,7 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
     let path = cli.config.clone().unwrap_or_else(config::default_path);
     match &cli.cmd {
-        Cmd::Serve { listen } => serve(&path, listen.clone()).await,
+        Cmd::Serve { listen, uds } => serve(&path, listen.clone(), uds.clone()).await,
         Cmd::Init => {
             let mut cfg = config::load(&path)?;
             if cfg.ensure_defaults() || !path.exists() {
@@ -313,7 +343,7 @@ async fn main() -> Result<()> {
     }
 }
 
-async fn serve(path: &Path, listen: Option<String>) -> Result<()> {
+async fn serve(path: &Path, listen: Option<String>, uds: Option<String>) -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "sparrow=info,sparrow_server=info".into()))
         .init();
@@ -324,6 +354,9 @@ async fn serve(path: &Path, listen: Option<String>) -> Result<()> {
     }
     if let Some(l) = listen {
         cfg.server.listen = l;
+    }
+    if let Some(u) = uds {
+        cfg.server.uds_path = Some(u);
     }
     let listen = cfg.server.listen.clone();
     let engine = Arc::new(Engine::new(cfg, Some(path.to_path_buf())));
@@ -484,6 +517,9 @@ async fn manage(cli: &Cli, path: &Path, cmd: &Cmd) -> Result<()> {
     let c = Client::new(cli, path)?;
     match cmd {
         Cmd::Status => print(&c.get("/status").await?),
+        Cmd::Test { model, prompt } => {
+            print(&c.call(Method::POST, "/test", Some(json!({"model": model, "prompt": prompt}))).await?);
+        }
         Cmd::Models => {
             for m in c.get("/models").await?.as_array().into_iter().flatten() {
                 println!("{}", s(m));
@@ -603,11 +639,11 @@ async fn manage(cli: &Cli, path: &Path, cmd: &Cmd) -> Result<()> {
                 }
                 table(rows);
             }
-            PluginCmd::Add { path, id, options } => {
+            PluginCmd::Add { path, id, kind, options } => {
                 let id = id.clone().unwrap_or_else(|| derive_plugin_id(path));
                 let opts = parse_options(options)?;
                 let abs = std::fs::canonicalize(path).map(|p| p.display().to_string()).unwrap_or_else(|_| path.clone());
-                print(&c.call(Method::POST, "/plugins", Some(json!({"id": id, "path": abs, "enabled": true, "options": opts}))).await?);
+                print(&c.call(Method::POST, "/plugins", Some(json!({"id": id, "path": abs, "kind": kind, "enabled": true, "options": opts}))).await?);
             }
             PluginCmd::Enable { id } | PluginCmd::Disable { id } => {
                 let enable = matches!(p, PluginCmd::Enable { .. });
@@ -626,6 +662,13 @@ async fn manage(cli: &Cli, path: &Path, cmd: &Cmd) -> Result<()> {
                     rows.push(vec![s(&st["id"]), s(&st["name"]), s(&st["plugin"])]);
                 }
                 table(rows);
+            }
+            PluginCmd::Sidecar => print(&c.get("/sidecar").await?),
+            PluginCmd::Providers { sync } => {
+                print(&c.call(Method::POST, "/sidecar/providers", Some(json!({"sync": sync}))).await?);
+            }
+            PluginCmd::Auth { provider, key, account } => {
+                print(&c.call(Method::POST, "/sidecar/auth/apikey", Some(json!({"provider": provider, "key": key, "account": account}))).await?);
             }
         },
         Cmd::Serve { .. } | Cmd::Init | Cmd::Wire(_) | Cmd::Import(_) => unreachable!("handled in main"),

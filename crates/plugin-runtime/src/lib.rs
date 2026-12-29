@@ -4,6 +4,7 @@
 pub mod account_ref;
 pub mod bigint;
 pub mod discovery;
+pub mod sidecar;
 mod worker;
 
 use std::collections::{HashMap, HashSet};
@@ -18,6 +19,7 @@ use sparrow_core::PluginConfig;
 use sparrow_core::router::{Seat, StrategyResolver};
 
 use crate::discovery::DiscoveredPlugin;
+pub use crate::sidecar::{SidecarFetchHead, SidecarFetchRequest, SidecarManager, SidecarProvider, SidecarStatus, SidecarTransport};
 use crate::worker::{HookOutcome, WorkerCapabilities, WorkerHandle};
 
 const MAX_IDLE_WORKERS_PER_PLUGIN: usize = 8;
@@ -130,6 +132,7 @@ pub enum EventAction {
 pub struct PluginStatus {
     pub id: String,
     pub path: String,
+    pub kind: String,
     pub enabled: bool,
     pub hooks: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -242,6 +245,7 @@ impl LoadedPlugin {
 
 struct Snapshot {
     loaded: Vec<Arc<LoadedPlugin>>,
+    provider_plugins: Vec<PluginConfig>,
     errors: Vec<(PluginConfig, String)>,
     disabled: Vec<PluginConfig>,
     strategies: HashMap<String, (Arc<LoadedPlugin>, String)>,
@@ -254,6 +258,7 @@ pub struct PluginManager {
     ref_key: Vec<u8>,
     timeouts: HookTimeouts,
     snapshot: RwLock<Arc<Snapshot>>,
+    pub sidecar: Arc<SidecarManager>,
 }
 
 impl PluginManager {
@@ -263,8 +268,10 @@ impl PluginManager {
 
     pub fn with_timeouts(config_dir: Option<PathBuf>, timeouts: HookTimeouts) -> Self {
         let ref_key = account_ref::load_or_create_key(config_dir.as_deref());
+        let sidecar = Arc::new(SidecarManager::new(config_dir));
         let empty = Arc::new(Snapshot {
             loaded: Vec::new(),
+            provider_plugins: Vec::new(),
             errors: Vec::new(),
             disabled: Vec::new(),
             strategies: HashMap::new(),
@@ -272,12 +279,15 @@ impl PluginManager {
             has_event_hooks: false,
             has_response_hooks: false,
         });
-        Self { ref_key, timeouts, snapshot: RwLock::new(empty) }
+        Self { ref_key, timeouts, snapshot: RwLock::new(empty), sidecar }
     }
 
-    /// Recompile and swap in the active middleware set from `plugins`.
+    /// Recompile and swap in the active middleware set from `plugins`, and
+    /// register OpenCode provider plugins lazily with the Bun sidecar (never
+    /// spawning Bun during reload).
     pub fn reload(&self, plugins: &[PluginConfig]) {
         let mut loaded = Vec::new();
+        let mut provider_plugins = Vec::new();
         let mut errors = Vec::new();
         let mut disabled = Vec::new();
         let mut strategies = HashMap::new();
@@ -288,6 +298,13 @@ impl PluginManager {
         for cfg in plugins {
             if !cfg.enabled {
                 disabled.push(cfg.clone());
+                continue;
+            }
+            let cap_kind = discovery::classify(cfg);
+            if cap_kind.has_provider() {
+                provider_plugins.push(cfg.clone());
+            }
+            if !cap_kind.has_middleware() {
                 continue;
             }
             let discovered = match discovery::discover(cfg) {
@@ -373,7 +390,8 @@ impl PluginManager {
             loaded.push(lp);
         }
 
-        let snap = Arc::new(Snapshot { loaded, errors, disabled, strategies, has_request_hooks, has_event_hooks, has_response_hooks });
+        self.sidecar.configure(provider_plugins.clone());
+        let snap = Arc::new(Snapshot { loaded, provider_plugins, errors, disabled, strategies, has_request_hooks, has_event_hooks, has_response_hooks });
         match self.snapshot.write() {
             Ok(mut g) => *g = snap,
             Err(p) => *p.into_inner() = snap,
@@ -427,6 +445,7 @@ impl PluginManager {
     pub fn statuses(&self) -> Vec<PluginStatus> {
         let snap = self.current();
         let mut out = Vec::with_capacity(snap.loaded.len() + snap.errors.len() + snap.disabled.len());
+        let loaded_ids: HashSet<String> = snap.loaded.iter().map(|p| p.cfg.id.clone()).collect();
         for p in &snap.loaded {
             let calls = p.stats.calls.load(Ordering::Relaxed);
             let nanos = p.stats.nanos.load(Ordering::Relaxed);
@@ -435,6 +454,7 @@ impl PluginManager {
             out.push(PluginStatus {
                 id: p.cfg.id.clone(),
                 path: p.cfg.path.clone(),
+                kind: discovery::classify(&p.cfg).as_str().to_string(),
                 enabled: true,
                 hooks: p.caps.hooks.iter().map(|h| h.as_str().to_string()).collect(),
                 events: p.caps.events.clone(),
@@ -450,10 +470,34 @@ impl PluginManager {
                 last_error,
             });
         }
+        for cfg in &snap.provider_plugins {
+            if loaded_ids.contains(&cfg.id) {
+                continue;
+            }
+            out.push(PluginStatus {
+                id: cfg.id.clone(),
+                path: cfg.path.clone(),
+                kind: "provider".into(),
+                enabled: true,
+                hooks: Vec::new(),
+                events: None,
+                strategies: Vec::new(),
+                usage: false,
+                calls: 0,
+                avg_micros: 0.0,
+                failures: 0,
+                orders: 0,
+                rows: 0,
+                dropped: 0,
+                error: None,
+                last_error: None,
+            });
+        }
         for (cfg, err) in &snap.errors {
             out.push(PluginStatus {
                 id: cfg.id.clone(),
                 path: cfg.path.clone(),
+                kind: discovery::classify(cfg).as_str().to_string(),
                 enabled: true,
                 hooks: Vec::new(),
                 events: None,
@@ -473,6 +517,7 @@ impl PluginManager {
             out.push(PluginStatus {
                 id: cfg.id.clone(),
                 path: cfg.path.clone(),
+                kind: discovery::classify(cfg).as_str().to_string(),
                 enabled: false,
                 hooks: Vec::new(),
                 events: None,

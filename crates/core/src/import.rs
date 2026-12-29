@@ -9,7 +9,7 @@ use serde_json::{Map, Value};
 use sparrow_protocol::Protocol;
 
 use crate::CoreError;
-use crate::config::{AccountConfig, GroupConfig, GroupMember, PluginConfig, ProviderConfig, Strategy};
+use crate::config::{AccountConfig, GroupConfig, GroupMember, PluginConfig, PluginKind, ProviderConfig, Strategy};
 
 #[derive(Debug, Default, Clone)]
 pub struct ImportReport {
@@ -181,6 +181,7 @@ pub fn import_magpie_providers(json_str: &str) -> Result<ImportReport, CoreError
             id: p.id,
             protocol,
             base_url,
+            plugin: None,
             models: p.models,
             account_strategy,
             cooldown_secs: 60,
@@ -261,45 +262,80 @@ fn dir_has_middleware(dir: &Path) -> bool {
     !mw.trim().is_empty() || !gw.trim().is_empty()
 }
 
-/// Convert a Magpie `plugins.json` document into Sparrow middleware `PluginConfig` entries.
+fn is_provider_file(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let lower = name.to_ascii_lowercase();
+    [".js", ".mjs", ".cjs", ".ts", ".tsx", ".mts"].iter().any(|ext| lower.ends_with(ext))
+}
+
+fn dir_has_host_entry(dir: &Path) -> bool {
+    if let Ok(pkg_text) = std::fs::read_to_string(dir.join("package.json"))
+        && let Ok(v) = serde_json::from_str::<Value>(&pkg_text)
+    {
+        if v.get("main").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty()) {
+            return true;
+        }
+        if v.get("exports").is_some_and(|e| !e.is_null()) {
+            return true;
+        }
+    }
+    ["index.ts", "index.tsx", "index.js", "index.mjs", "index.cjs"].iter().any(|f| dir.join(f).is_file())
+}
+
+/// Convert a Magpie `plugins.json` document into Sparrow `PluginConfig` entries.
 pub fn import_magpie_plugins(json_str: &str, magpie_plugins_dir: Option<&Path>) -> Result<ImportReport, CoreError> {
     let file: MagpiePluginsFile = serde_json::from_str(json_str).map_err(|e| CoreError::Config(format!("invalid Magpie plugins.json: {e}")))?;
     let mut report = ImportReport::default();
     let mut seen_ids = HashSet::new();
+    let mut push_unique = |spec: &str, path: String, kind: PluginKind, off: bool, options: Map<String, Value>| {
+        let mut id = short_plugin_id(spec);
+        if !seen_ids.insert(id.clone()) {
+            id = format!("{id}-{}", seen_ids.len() + 1);
+        }
+        report.plugins.push(PluginConfig { id, path, kind, enabled: !off, options });
+    };
 
     for entry in file.plugins {
         let spec = entry.spec.trim();
         let path_cand = PathBuf::from(spec);
         let is_local = path_cand.is_absolute() || spec.starts_with("./") || spec.starts_with("../");
         if is_local && is_middleware_file(&path_cand) {
-            let mut id = short_plugin_id(spec);
-            if !seen_ids.insert(id.clone()) {
-                id = format!("{id}-{}", seen_ids.len() + 1);
-            }
-            report.plugins.push(PluginConfig { id, path: spec.to_string(), enabled: !entry.off, options: entry.options });
+            push_unique(spec, spec.to_string(), PluginKind::Middleware, entry.off, entry.options);
             continue;
         }
-        if is_local && path_cand.is_dir() && dir_has_middleware(&path_cand) {
-            let mut id = short_plugin_id(spec);
-            if !seen_ids.insert(id.clone()) {
-                id = format!("{id}-{}", seen_ids.len() + 1);
-            }
-            report.plugins.push(PluginConfig { id, path: spec.to_string(), enabled: !entry.off, options: entry.options });
+        if is_local && path_cand.is_file() && is_provider_file(&path_cand) {
+            push_unique(spec, spec.to_string(), PluginKind::Provider, entry.off, entry.options);
             continue;
+        }
+        if is_local && path_cand.is_dir() {
+            if dir_has_middleware(&path_cand) {
+                let kind = if dir_has_host_entry(&path_cand) { PluginKind::Auto } else { PluginKind::Middleware };
+                push_unique(spec, spec.to_string(), kind, entry.off, entry.options);
+                continue;
+            }
+            if dir_has_host_entry(&path_cand) {
+                push_unique(spec, spec.to_string(), PluginKind::Provider, entry.off, entry.options);
+                continue;
+            }
         }
         // Check installed directory inside magpie's plugins/ node_modules cache if provided.
         if let Some(dir) = magpie_plugins_dir {
             let pkg_dir = dir.join("node_modules").join(spec.split('@').find(|s| !s.is_empty()).unwrap_or(spec));
-            if pkg_dir.is_dir() && dir_has_middleware(&pkg_dir) {
-                let mut id = short_plugin_id(spec);
-                if !seen_ids.insert(id.clone()) {
-                    id = format!("{id}-{}", seen_ids.len() + 1);
+            if pkg_dir.is_dir() {
+                if dir_has_middleware(&pkg_dir) {
+                    let kind = if dir_has_host_entry(&pkg_dir) { PluginKind::Auto } else { PluginKind::Middleware };
+                    push_unique(spec, pkg_dir.display().to_string(), kind, entry.off, entry.options);
+                    continue;
                 }
-                report.plugins.push(PluginConfig { id, path: pkg_dir.display().to_string(), enabled: !entry.off, options: entry.options });
-                continue;
+                if dir_has_host_entry(&pkg_dir) {
+                    push_unique(spec, pkg_dir.display().to_string(), PluginKind::Provider, entry.off, entry.options);
+                    continue;
+                }
             }
         }
-        report.warnings.push(format!("skipped plugin {spec:?}: OpenCode npm/git provider plugins require the Bun sidecar (planned for M3)"));
+        report.warnings.push(format!("skipped plugin {spec:?}: install the package locally with bun or pass a local path"));
     }
 
     Ok(report)
@@ -379,6 +415,6 @@ mod tests {
         assert!(r.plugins[0].enabled);
         assert_eq!(r.plugins[0].options["temp"], serde_json::json!(0.2));
         assert_eq!(r.warnings.len(), 1);
-        assert!(r.warnings[0].contains("Bun sidecar"));
+        assert!(r.warnings[0].contains("install the package locally"));
     }
 }

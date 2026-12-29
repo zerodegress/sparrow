@@ -1,15 +1,18 @@
-//! HTTP server: LLM gateway endpoints and the Management API.
+//! HTTP server: LLM gateway endpoints, Management API (TCP + optional UDS),
+//! and embedded Web UI.
 
 pub mod gateway;
 pub mod mgmt;
 pub mod upstream;
+pub mod web;
 
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use axum::Router;
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post, put};
 use serde::Serialize;
 use sparrow_core::{Candidate, Engine};
 use sparrow_plugin_runtime::PluginManager;
@@ -76,8 +79,18 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/groups", get(mgmt::list_groups).post(mgmt::create_group))
         .route("/groups/{id}", get(mgmt::get_group).put(mgmt::update_group).delete(mgmt::delete_group))
         .route("/plugins", get(mgmt::list_plugins).post(mgmt::create_plugin))
-        .route("/plugins/{id}", axum::routing::put(mgmt::update_plugin).delete(mgmt::delete_plugin))
+        .route("/plugins/{id}", put(mgmt::update_plugin).delete(mgmt::delete_plugin))
         .route("/strategies", get(mgmt::list_strategies))
+        .route("/sidecar", get(mgmt::sidecar_status))
+        .route("/sidecar/providers", post(mgmt::sidecar_providers))
+        .route("/sidecar/auth/apikey", post(mgmt::sidecar_set_apikey))
+        .route("/sidecar/auth/authorize", post(mgmt::sidecar_authorize))
+        .route("/sidecar/auth/callback", post(mgmt::sidecar_callback))
+        .route("/sidecar/auth/{provider}/{account}", delete(mgmt::sidecar_remove_auth))
+        .route("/wiring", get(mgmt::list_wiring))
+        .route("/wiring/{agent}/connect", post(mgmt::connect_wiring))
+        .route("/wiring/{agent}/disconnect", post(mgmt::disconnect_wiring))
+        .route("/test", post(mgmt::test_connectivity))
         .route("/accounts", get(mgmt::accounts))
         .route("/accounts/{provider}/{account}/reset", post(mgmt::reset_account))
         .route("/models", get(mgmt::models))
@@ -97,17 +110,77 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/v1/models", get(gateway::list_models))
         .route("/models", get(gateway::list_models))
         .nest("/api/v1", api)
+        .fallback(web::static_handler)
         .layer(axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024))
         .with_state(state)
 }
 
+#[cfg(unix)]
+pub fn bind_uds(sock_path: &Path) -> anyhow::Result<tokio::net::UnixListener> {
+    use std::os::unix::fs::PermissionsExt;
+    if let Some(parent) = sock_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    if sock_path.exists() {
+        let _ = std::fs::remove_file(sock_path);
+    }
+    let listener = tokio::net::UnixListener::bind(sock_path)?;
+    let _ = std::fs::set_permissions(sock_path, std::fs::Permissions::from_mode(0o600));
+    Ok(listener)
+}
+
+#[cfg(unix)]
+pub async fn serve_uds(state: Arc<AppState>, sock_path: &Path, shutdown: impl std::future::Future<Output = ()> + Send + 'static) -> anyhow::Result<()> {
+    let listener = bind_uds(sock_path)?;
+    tracing::info!("sparrow management UDS listening on unix://{}", sock_path.display());
+    let app = router(state);
+    let res = axum::serve(listener, app).with_graceful_shutdown(shutdown).await;
+    let _ = std::fs::remove_file(sock_path);
+    res?;
+    Ok(())
+}
+
 pub async fn serve(engine: Arc<Engine>, listen: &str) -> anyhow::Result<()> {
+    let uds_path = engine.config().server.uds_path.clone().filter(|s| !s.trim().is_empty());
     let state = AppState::new(engine)?;
     let listener = tokio::net::TcpListener::bind(listen).await?;
     tracing::info!("sparrow listening on http://{}", listener.local_addr()?);
-    axum::serve(listener, router(state))
+
+    #[cfg(unix)]
+    let uds_task = if let Some(ref raw) = uds_path {
+        let sock = std::path::PathBuf::from(raw);
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let st = state.clone();
+        let handle = tokio::spawn(async move {
+            let _ = serve_uds(st, &sock, async move {
+                let _ = rx.await;
+            })
+            .await;
+        });
+        Some((tx, handle))
+    } else {
+        None
+    };
+
+    #[cfg(not(unix))]
+    if uds_path.is_some() {
+        tracing::warn!("uds_path is ignored on non-Unix platforms");
+    }
+
+    let tcp_res = axum::serve(listener, router(state.clone()))
         .with_graceful_shutdown(shutdown_signal())
-        .await?;
+        .await;
+
+    #[cfg(unix)]
+    if let Some((tx, handle)) = uds_task {
+        let _ = tx.send(());
+        let _ = handle.await;
+    }
+
+    state.plugins.sidecar.shutdown().await;
+    tcp_res?;
     Ok(())
 }
 

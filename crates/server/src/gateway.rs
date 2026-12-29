@@ -1,6 +1,8 @@
 //! LLM gateway endpoints with protocol translation, middleware hooks, and
 //! pre-first-byte failover.
 
+use std::collections::HashMap;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -8,10 +10,10 @@ use axum::body::{Body, Bytes};
 use axum::extract::{OriginalUri, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use futures_util::StreamExt;
+use futures_util::{Stream, StreamExt};
 use serde_json::{Value, json};
 use sparrow_core::{Candidate, CoreError};
-use sparrow_plugin_runtime::{AccountHookInfo, EventAction, MiddlewareSession, ProviderHookInfo, RequestInfo, UsageRow};
+use sparrow_plugin_runtime::{AccountHookInfo, EventAction, MiddlewareSession, ProviderHookInfo, RequestInfo, SidecarFetchRequest, UsageRow};
 use sparrow_protocol::{self as proto, CanonicalRequest, Protocol, SseParser, StreamEvent};
 use tokio::sync::mpsc;
 
@@ -318,22 +320,71 @@ async fn attempt(
         s.engine.pool.failure(&key, cooldown, retry, &msg);
         Attempt::Failover { status, message: msg }
     };
-    let req = s
-        .http
-        .post(upstream::url_for(cand, stream))
-        .headers(upstream::headers_for(cand, inbound, client_headers))
-        .body(serde_json::to_vec(&body).unwrap_or_default());
-    let resp = match tokio::time::timeout(first_byte, req.send()).await {
-        Ok(Ok(r)) => r,
-        Ok(Err(e)) => return fail(502, format!("connect: {e}"), None),
-        Err(_) => return fail(504, "timeout waiting for upstream headers".into(), None),
-    };
-    let status = resp.status().as_u16();
-    if !resp.status().is_success() {
-        let retry = upstream::retry_after(resp.headers());
-        let text = resp.text().await.unwrap_or_default();
+type ByteStream = Pin<Box<dyn Stream<Item = Result<Bytes, String>> + Send>>;
+
+    let url = upstream::url_for(cand, stream);
+    let hdrs = upstream::headers_for(cand, inbound, client_headers);
+    let (status, retry_after, mut upstream_stream): (u16, Option<Duration>, ByteStream) =
+        if let Some(ref plugin_prov) = cand.provider.plugin {
+            let mut hmap = HashMap::new();
+            for (k, v) in &hdrs {
+                if let Ok(vs) = v.to_str() {
+                    hmap.insert(k.to_string(), vs.to_string());
+                }
+            }
+            let (head, rx) = match s
+                .plugins
+                .sidecar
+                .fetch(
+                    SidecarFetchRequest {
+                        provider: plugin_prov.clone(),
+                        account: cand.account.id.clone(),
+                        model: cand.model.clone(),
+                        url,
+                        method: "POST".into(),
+                        headers: hmap,
+                        body: Some(body),
+                    },
+                    first_byte,
+                )
+                .await
+            {
+                Ok(pair) => pair,
+                Err(e) => return fail(502, format!("sidecar: {e}"), None),
+            };
+            let retry = head.headers.get("retry-after").and_then(|v| v.parse::<u64>().ok()).map(Duration::from_secs);
+            let st = futures_util::stream::unfold(rx, |mut rx| async move {
+                rx.recv().await.map(|item| (item.map(Bytes::from), rx))
+            });
+            (head.status, retry, Box::pin(st))
+        } else {
+            let req = s
+                .http
+                .post(url)
+                .headers(hdrs)
+                .body(serde_json::to_vec(&body).unwrap_or_default());
+            let resp = match tokio::time::timeout(first_byte, req.send()).await {
+                Ok(Ok(r)) => r,
+                Ok(Err(e)) => return fail(502, format!("connect: {e}"), None),
+                Err(_) => return fail(504, "timeout waiting for upstream headers".into(), None),
+            };
+            let st_code = resp.status().as_u16();
+            let retry = upstream::retry_after(resp.headers());
+            let st = resp.bytes_stream().map(|r| r.map_err(|e| e.to_string()));
+            (st_code, retry, Box::pin(st))
+        };
+
+    if !(200..300).contains(&status) {
+        let mut buf = Vec::new();
+        while let Some(Ok(chunk)) = upstream_stream.next().await {
+            buf.extend_from_slice(&chunk);
+            if buf.len() > 64 * 1024 {
+                break;
+            }
+        }
+        let text = String::from_utf8_lossy(&buf).into_owned();
         if upstream::should_failover(status, &text) {
-            return fail(status, format!("HTTP {status}: {}", text.chars().take(500).collect::<String>()), retry);
+            return fail(status, format!("HTTP {status}: {}", text.chars().take(500).collect::<String>()), retry_after);
         }
         // Client error: return as-is (translated into the inbound error shape if needed).
         let code = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
@@ -344,15 +395,25 @@ async fn attempt(
     }
 
     if !stream {
-        let bytes = match tokio::time::timeout(first_byte, resp.bytes()).await {
-            Ok(Ok(b)) => b,
+        let mut buf = Vec::new();
+        let read_res = tokio::time::timeout(first_byte, async {
+            while let Some(item) = upstream_stream.next().await {
+                let chunk = item?;
+                buf.extend_from_slice(&chunk);
+            }
+            Ok::<_, String>(())
+        })
+        .await;
+        match read_res {
+            Ok(Ok(())) => {}
             Ok(Err(e)) => return fail(502, format!("read body: {e}"), None),
             Err(_) => return fail(504, "timeout reading upstream body".into(), None),
-        };
+        }
+        let bytes = buf;
         s.engine.pool.success(&key);
         drop(guard);
         let mut out_bytes = if cand.provider.protocol == inbound {
-            bytes.to_vec()
+            bytes
         } else {
             let v: Value = match serde_json::from_slice(&bytes) {
                 Ok(v) => v,
@@ -375,7 +436,6 @@ async fn attempt(
     }
 
     // Streaming: wait for the first body chunk before committing to this candidate.
-    let mut upstream_stream = resp.bytes_stream();
     let first = match tokio::time::timeout(first_byte, upstream_stream.next()).await {
         Ok(Some(Ok(b))) => b,
         Ok(Some(Err(e))) => return fail(502, format!("stream error before first byte: {e}"), None),

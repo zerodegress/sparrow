@@ -19,5 +19,11 @@ run = "cargo clippy --workspace --exclude sparrow-gui --all-targets -- -D warnin
 [tasks.serve]
 run = "cargo run -p sparrow-cli -- serve"
 
+[tasks.web-build]
+run = "bun run --cwd web build"
+
 [tasks.docker-minimal]
 run = "podman build -f docker/Dockerfile --target minimal -t sparrow:minimal ."
+
+[tasks.docker-full]
+run = "podman build -f docker/Dockerfile --target full -t sparrow:full ."

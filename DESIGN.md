@@ -10,10 +10,10 @@ one Management API.
 |---|---|---|
 | `sparrow-protocol` | Canonical IR + 4 protocol codecs (request/response/stream) | no |
 | `sparrow-core` | config schema, account pool state machine, routing groups | no |
-| `sparrow-server` | axum gateway endpoints + Management API (+ embedded Web UI, M3) | no |
-| `sparrow-cli` | `sparrow` binary: `serve` + management client (+ wiring, M2) | no |
+| `sparrow-server` | axum gateway endpoints + Management API (TCP + UDS) + embedded Web UI | no |
+| `sparrow-cli` | `sparrow` binary: `serve` + management client + wiring + import | no |
 | `sparrow-wiring` | format-preserving agent config injection (Claude Code, Codex, OpenCode) | no |
-| `sparrow-plugin-runtime` | pooled QuickJS-NG (`rquickjs`) middleware + custom routing (+ Bun sidecar, M3) | no |
+| `sparrow-plugin-runtime` | pooled QuickJS-NG (`rquickjs`) middleware + lazy Bun sidecar | no |
 | `sparrow-gui` (M4) | gpui desktop thin client | yes (excluded from server builds) |
 
 ## 2. Configuration schema (`~/.config/sparrow/config.toml`, override with `--config` / `SPARROW_CONFIG`)
@@ -124,22 +124,43 @@ event); **no silent switching**. Client 4xx (other than 408/429) are returned as
 | POST | `/api/v1/accounts/{provider}/{account}/reset` | clear cooldown |
 | GET | `/api/v1/models` | resolvable model names |
 | POST | `/api/v1/config/reload` | re-read config file |
+| GET | `/api/v1/sidecar` | Bun sidecar status (non-spawning) |
+| POST | `/api/v1/sidecar/providers` | lazily discover (and optionally sync) OpenCode providers |
+| POST | `/api/v1/sidecar/auth/apikey` | save API key credential in `plugin-auth.json` |
+| POST | `/api/v1/sidecar/auth/authorize` | start OAuth/API authorization flow |
+| POST | `/api/v1/sidecar/auth/callback` | complete OAuth callback |
+| DELETE | `/api/v1/sidecar/auth/{provider}/{account}` | remove stored plugin credential |
+| GET | `/api/v1/wiring` | Claude Code / Codex / OpenCode wiring status & drift |
+| POST | `/api/v1/wiring/{agent}/connect` | wire agent to local or remote gateway |
+| POST | `/api/v1/wiring/{agent}/disconnect` | restore agent config from manifest |
+| POST | `/api/v1/test` | probe connectivity to a model or routing group |
 | GET | `/api/v1/events` | SSE stream of request/account events |
 
 Mutations are persisted atomically (tmp + rename). Secrets are masked in GET output.
-Local UDS listener is planned for M3 alongside the Web UI.
+Optional Unix Domain Socket listener via `server.uds_path` / `--uds` (`0600`, removed on shutdown).
+Embedded Preact + Vite Web UI served via `rust-embed` on `/` (API/gateway paths never fall back to `index.html`).
 
 Gateway endpoints: `POST /v1/chat/completions`, `POST /v1/responses`,
 `POST /v1/messages`, `POST /v1beta/models/{model}:{generateContent|streamGenerateContent}`,
 `GET /v1/models`. Client key via `Authorization: Bearer`, `x-api-key`,
 `x-goog-api-key` or `?key=`.
 
-## 6. Sidecar IPC (M3, sketch)
+## 6. Sidecar IPC (M3)
 
-Bun host spawned lazily (`bun sidecar/bun-host/host.js`), newline-delimited JSON-RPC 2.0
-over stdio: `init{plugins}`, `provider.list`, `auth.methods`, `auth.authorize`,
-`auth.refresh`, `request.prepare{provider, request} → {url, headers, body}`.
-Never started when no OpenCode plugin is enabled.
+`sidecar/bun-host/host.js` runs OpenCode v1 (`@opencode-ai/plugin`) provider/auth plugins
+under Bun via newline-delimited JSON-RPC 2.0 over stdio (default) or Unix Domain Socket
+(`--socket <path>`):
+
+- `ping`, `init{plugins, dataDir, authFile}`, `provider.list`, `auth.setApiKey`,
+  `auth.authorize`, `auth.callback`, `auth.remove`, `fetch` (streaming `event:"head"` +
+  base64 `event:"chunk"` frames up to 64 KiB + final `result`/`error`), `abort{id}`.
+- Account isolation via `AsyncLocalStorage` (`<provider>` or `<provider>#<slot>` in
+  `plugin-auth.json`, mode `0600`).
+- **Lazy invariant**: Bun is never spawned when no provider plugin is enabled, during
+  `reload()`, or on `GET /api/v1/sidecar`. Disabling or removing the last provider plugin
+  immediately shuts down the Bun process.
+- Container images: `minimal` (distroless static + embedded Web UI + `rquickjs`, < 35 MB)
+  and `full` (`oven/bun:1-alpine` + static `sparrow` + `sidecar/bun-host`).
 
 ## 7. Plugins & wiring (M2)
 

@@ -378,3 +378,68 @@ export const strategies = {
     assert_eq!(del.status(), 200);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn m3_web_ui_sidecar_test_wiring_and_uds() {
+    let (gw, _, engine) = setup().await;
+    let c = reqwest::Client::new();
+
+    // Embedded Web UI fallback serves HTML on `/`, 404 on unknown `/api/*`.
+    let root = c.get(format!("{gw}/")).send().await.expect("root");
+    assert_eq!(root.status(), 200);
+    assert!(root.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").contains("text/html"));
+    let miss_api = c.get(format!("{gw}/api/v1/does-not-exist")).bearer_auth("admin").send().await.expect("miss");
+    assert_eq!(miss_api.status(), 404);
+
+    // Sidecar status must NOT spawn Bun.
+    let sc: Value = c.get(format!("{gw}/api/v1/sidecar")).bearer_auth("admin").send().await.expect("sc").json().await.expect("json");
+    assert_eq!(sc["running"], json!(false));
+
+    // Connectivity tester probes mock upstream.
+    let test_res: Value = c
+        .post(format!("{gw}/api/v1/test"))
+        .bearer_auth("admin")
+        .json(&json!({"model": "good/m", "prompt": "hi"}))
+        .send()
+        .await
+        .expect("test")
+        .json()
+        .await
+        .expect("json");
+    assert_eq!(test_res["ok"], json!(true), "{test_res}");
+    assert_eq!(test_res["preview"], json!("pong"));
+
+    // Wiring endpoint lists all 3 supported agents.
+    let wiring: Value = c.get(format!("{gw}/api/v1/wiring")).bearer_auth("admin").send().await.expect("wiring").json().await.expect("json");
+    assert_eq!(wiring.as_array().map(Vec::len), Some(3));
+
+    // UDS listener serves /healthz and /api/v1/status.
+    #[cfg(unix)]
+    {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let sock = std::env::temp_dir().join(format!("sparrow-test-{}.sock", std::process::id()));
+        let state = sparrow_server::AppState::new(engine).expect("state");
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let sock_clone = sock.clone();
+        let srv = tokio::spawn(async move {
+            let _ = sparrow_server::serve_uds(state, &sock_clone, async move {
+                let _ = stop_rx.await;
+            })
+            .await;
+        });
+        for _ in 0..30 {
+            if sock.exists() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let mut stream = tokio::net::UnixStream::connect(&sock).await.expect("connect uds");
+        stream.write_all(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").await.expect("write");
+        let mut resp = String::new();
+        stream.read_to_string(&mut resp).await.expect("read");
+        assert!(resp.contains("200 OK") && resp.ends_with("ok"), "{resp}");
+        let _ = stop_tx.send(());
+        let _ = srv.await;
+        assert!(!sock.exists(), "uds socket must be removed on shutdown");
+    }
+}

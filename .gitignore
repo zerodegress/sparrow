@@ -1,4 +1,5 @@
 /target
 *.snap.new
 node_modules
-/web/dist
+/web/dist/*
+!/web/dist/.gitkeep

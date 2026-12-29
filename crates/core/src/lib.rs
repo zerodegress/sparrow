@@ -9,7 +9,7 @@ pub mod router;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
-pub use config::{AccountConfig, Config, GroupConfig, GroupMember, PluginConfig, ProviderConfig, ServerConfig, Strategy};
+pub use config::{AccountConfig, Config, GroupConfig, GroupMember, PluginConfig, PluginKind, ProviderConfig, ServerConfig, Strategy};
 pub use pool::{AccountKey, AccountStatus, Pool};
 pub use router::{Candidate, Router, Seat, StrategyResolver};
 

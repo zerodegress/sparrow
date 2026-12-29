@@ -79,6 +79,8 @@ impl<'de> Deserialize<'de> for Strategy {
 #[serde(default)]
 pub struct ServerConfig {
     pub listen: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uds_path: Option<String>,
     pub admin_token: String,
     pub api_keys: Vec<String>,
     pub first_byte_timeout_secs: u64,
@@ -86,7 +88,13 @@ pub struct ServerConfig {
 
 impl Default for ServerConfig {
     fn default() -> Self {
-        ServerConfig { listen: "127.0.0.1:8787".into(), admin_token: String::new(), api_keys: vec![], first_byte_timeout_secs: 60 }
+        ServerConfig {
+            listen: "127.0.0.1:8787".into(),
+            uds_path: None,
+            admin_token: String::new(),
+            api_keys: vec![],
+            first_byte_timeout_secs: 60,
+        }
     }
 }
 
@@ -116,6 +124,9 @@ pub struct ProviderConfig {
     pub id: String,
     pub protocol: Protocol,
     pub base_url: String,
+    /// When set, requests are dispatched through this OpenCode sidecar plugin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<String>,
     #[serde(default)]
     pub models: Vec<String>,
     #[serde(default)]
@@ -149,10 +160,21 @@ pub struct GroupConfig {
     pub members: Vec<GroupMember>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginKind {
+    #[default]
+    Auto,
+    Middleware,
+    Provider,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PluginConfig {
     pub id: String,
     pub path: String,
+    #[serde(default)]
+    pub kind: PluginKind,
     #[serde(default = "yes")]
     pub enabled: bool,
     #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
@@ -409,5 +431,35 @@ id = "g"
         assert!(Strategy::from_str("/bad").is_err());
         assert!(Strategy::from_str("a/b/c").is_err());
         assert!(Strategy::from_str("unknown").is_err());
+    }
+
+    #[test]
+    fn roundtrips_m3_fields() {
+        let src = r#"
+[server]
+listen = "127.0.0.1:8787"
+uds_path = "/tmp/sparrow.sock"
+
+[[providers]]
+id = "sub"
+protocol = "openai_chat"
+base_url = "https://example.com/v1"
+plugin = "mock-sub"
+models = ["m1"]
+  [[providers.accounts]]
+  id = "default"
+
+[[plugins]]
+id = "mock-sub"
+path = "/opt/mock-sub"
+kind = "provider"
+enabled = true
+"#;
+        let c = Config::parse(src).expect("parse");
+        assert_eq!(c.server.uds_path.as_deref(), Some("/tmp/sparrow.sock"));
+        assert_eq!(c.providers[0].plugin.as_deref(), Some("mock-sub"));
+        assert_eq!(c.plugins[0].kind, PluginKind::Provider);
+        let again = Config::parse(&c.to_toml().expect("toml")).expect("reparse");
+        assert_eq!(c, again);
     }
 }
