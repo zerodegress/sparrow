@@ -1,0 +1,28 @@
+[package]
+name = "sparrow-gui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "sparrow-gui"
+path = "src/main.rs"
+
+[dependencies]
+gpui = "=0.3.0"
+gpui-component = "1.2.0"
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+reqwest.workspace = true
+tokio.workspace = true
+futures-util.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies]
+gpui_platform = { version = "=0.3.0", default-features = false, features = ["font-kit", "wayland", "runtime_shaders", "x11"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui_platform = { version = "=0.3.0", package = "gpui_platform_apple", default-features = false, features = ["font-kit", "runtime_shaders"] }

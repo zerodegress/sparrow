@@ -23,8 +23,9 @@ COPY crates/wiring/Cargo.toml crates/wiring/Cargo.toml
 COPY crates/plugin-runtime/Cargo.toml crates/plugin-runtime/Cargo.toml
 COPY crates/server/Cargo.toml crates/server/Cargo.toml
 COPY crates/cli/Cargo.toml crates/cli/Cargo.toml
+COPY crates/gui/Cargo.toml crates/gui/Cargo.toml
 RUN for c in protocol core wiring plugin-runtime server; do mkdir -p crates/$c/src && echo "" > crates/$c/src/lib.rs; done \
- && mkdir -p crates/cli/src web/dist && echo "fn main(){}" > crates/cli/src/main.rs \
+ && mkdir -p crates/cli/src crates/gui/src web/dist && echo "fn main(){}" > crates/cli/src/main.rs && echo "fn main(){}" > crates/gui/src/main.rs \
  && cargo build --release -p sparrow-cli --locked \
  && rm -rf crates/*/src
 COPY crates crates

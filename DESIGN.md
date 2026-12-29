@@ -14,7 +14,7 @@ one Management API.
 | `sparrow-cli` | `sparrow` binary: `serve` + management client + wiring + import | no |
 | `sparrow-wiring` | format-preserving agent config injection (Claude Code, Codex, OpenCode) | no |
 | `sparrow-plugin-runtime` | pooled QuickJS-NG (`rquickjs`) middleware + lazy Bun sidecar | no |
-| `sparrow-gui` (M4) | gpui desktop thin client | yes (excluded from server builds) |
+| `sparrow-gui` | gpui desktop thin client (`gpui` + `gpui-component`) | yes (excluded from server/container builds) |
 
 ## 2. Configuration schema (`~/.config/sparrow/config.toml`, override with `--config` / `SPARROW_CONFIG`)
 
@@ -174,4 +174,18 @@ under Bun via newline-delimited JSON-RPC 2.0 over stdio (default) or Unix Domain
   - Adapters for Claude Code (`settings.json`), Codex (`config.toml` via `toml_edit`), and OpenCode (`opencode.jsonc`/`opencode.json`/`config.json`).
   - Custom format-preserving JSONC editor handles `//` & `/* */` comments, trailing commas, UTF-8 BOM, CRLF/LF, and URLs containing `//`.
   - Atomic writes preserving existing Unix file modes; backup manifest at `~/.config/sparrow/wiring.json` stores original pre-first-connect values (with SHA-256 hashes for secrets) for drift detection and one-click `disconnect` restore.
-- **Magpie import**: `sparrow import magpie [--providers <file>] [--plugins <file>] [--dry-run] [--overwrite]` converts `providers.json` (normalizing Anthropic `/v1`, multi-key pools, routing strategies, groups) and local middleware entries from `plugins.json`.
+  - **Magpie import**: `sparrow import magpie [--providers <file>] [--plugins <file>] [--dry-run] [--overwrite]` converts `providers.json` (normalizing Anthropic `/v1`, multi-key pools, routing strategies, groups) and local middleware/provider entries from `plugins.json`.
+
+## 8. GPUI desktop app (M4)
+
+`crates/gui` (`sparrow-gui`) is a pure thin client over `/api/v1/*` built with `gpui = "=0.3.0"`
+and `gpui-component = "1.2.0"`, with feature parity with the embedded Web UI (Overview + live
+SSE + Connectivity Tester, Providers & Accounts, Routing Groups + custom strategies + route
+preview, Plugins & lazy Bun Sidecar, Agent Wiring).
+
+- **Strict decoupling**: `gpui` / `gpui-component` live exclusively in `crates/gui/Cargo.toml`
+  and `crates/gui` is omitted from `workspace.default-members`. Server checks, core tests, and
+  container builds never download or compile GPUI.
+- **Local daemon supervision**: on launch in Local mode, `LocalDaemonSupervisor` attaches to an
+  existing daemon if `/healthz` responds, or spawns `sparrow serve` and cleanly terminates only
+  GUI-started child processes on exit. Remote mode connects to any URL + Bearer token.

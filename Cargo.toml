@@ -7,6 +7,15 @@ members = [
     "crates/plugin-runtime",
     "crates/server",
     "crates/cli",
+    "crates/gui",
+]
+default-members = [
+    "crates/protocol",
+    "crates/core",
+    "crates/wiring",
+    "crates/plugin-runtime",
+    "crates/server",
+    "crates/cli",
 ]
 
 [workspace.package]
