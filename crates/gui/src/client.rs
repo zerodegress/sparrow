@@ -91,6 +91,8 @@ pub struct StatusInfo {
     #[serde(default)]
     pub uds_path: Option<String>,
     #[serde(default)]
+    pub config_path: Option<String>,
+    #[serde(default)]
     pub providers: usize,
     #[serde(default)]
     pub groups: usize,
@@ -404,6 +406,12 @@ impl DaemonClient {
         Ok(())
     }
 
+    pub async fn update_provider(&self, id: &str, provider: &ProviderItem) -> Result<()> {
+        let body = serde_json::to_value(provider)?;
+        let _ = self.call(reqwest::Method::PUT, &format!("/providers/{id}"), Some(body)).await?;
+        Ok(())
+    }
+
     pub async fn delete_provider(&self, id: &str) -> Result<()> {
         let _ = self.call(reqwest::Method::DELETE, &format!("/providers/{id}"), None).await?;
         Ok(())
@@ -417,6 +425,12 @@ impl DaemonClient {
     pub async fn create_group(&self, id: &str, strategy: &str, members: Vec<GroupMemberItem>) -> Result<()> {
         let body = json!({ "id": id, "strategy": strategy, "enabled": true, "members": members });
         let _ = self.call(reqwest::Method::POST, "/groups", Some(body)).await?;
+        Ok(())
+    }
+
+    pub async fn update_group(&self, id: &str, group: &GroupItem) -> Result<()> {
+        let body = serde_json::to_value(group)?;
+        let _ = self.call(reqwest::Method::PUT, &format!("/groups/{id}"), Some(body)).await?;
         Ok(())
     }
 

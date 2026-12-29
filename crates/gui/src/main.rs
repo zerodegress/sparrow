@@ -1,5 +1,6 @@
 mod app;
 mod client;
+mod presets;
 
 use std::sync::Arc;
 
@@ -22,14 +23,14 @@ fn main() {
         gpui_component::init(cx);
         Theme::change(ThemeMode::Dark, None, cx);
 
-        let bounds = Bounds::centered(None, size(px(1180.0), px(780.0)), cx);
+        let bounds = Bounds::centered(None, size(px(1080.0), px(720.0)), cx);
         let rt_win = rt.clone();
         let sup_win = supervisor.clone();
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("Sparrow — LLM Gateway".into()),
+                    title: Some("sparrow".into()),
                     ..Default::default()
                 }),
                 ..Default::default()
