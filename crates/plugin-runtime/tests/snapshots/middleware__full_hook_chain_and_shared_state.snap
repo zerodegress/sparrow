@@ -1,0 +1,24 @@
+---
+source: crates/plugin-runtime/tests/middleware.rs
+expression: "json!({\n    \"request\": req_out, \"provider_a\": prov_a[\"seen_provider\"], \"provider_b\":\n    prov_b[\"seen_provider\"], \"event_modified\": ev_mod, \"response\": resp_out,\n})"
+---
+{
+  "request": {
+    "model": "mapped-model",
+    "id": 9007199254740993,
+    "metadata": {
+      "tag": "v1"
+    }
+  },
+  "provider_a": "a",
+  "provider_b": "b",
+  "event_modified": {
+    "text": "hi",
+    "tag": "v1"
+  },
+  "response": {
+    "ok": true,
+    "http_status": 200,
+    "tag": "v1"
+  }
+}

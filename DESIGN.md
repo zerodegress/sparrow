@@ -12,8 +12,8 @@ one Management API.
 | `sparrow-core` | config schema, account pool state machine, routing groups | no |
 | `sparrow-server` | axum gateway endpoints + Management API (+ embedded Web UI, M3) | no |
 | `sparrow-cli` | `sparrow` binary: `serve` + management client (+ wiring, M2) | no |
-| `sparrow-wiring` (M2) | format-preserving agent config injection | no |
-| `sparrow-plugin-runtime` (M2/M3) | rquickjs middleware pool + Bun sidecar | no |
+| `sparrow-wiring` | format-preserving agent config injection (Claude Code, Codex, OpenCode) | no |
+| `sparrow-plugin-runtime` | pooled QuickJS-NG (`rquickjs`) middleware + custom routing (+ Bun sidecar, M3) | no |
 | `sparrow-gui` (M4) | gpui desktop thin client | yes (excluded from server builds) |
 
 ## 2. Configuration schema (`~/.config/sparrow/config.toml`, override with `--config` / `SPARROW_CONFIG`)
@@ -117,6 +117,9 @@ event); **no silent switching**. Client 4xx (other than 408/429) are returned as
 | GET/PUT/DELETE | `/api/v1/providers/{id}` | |
 | GET/POST | `/api/v1/groups` | |
 | GET/PUT/DELETE | `/api/v1/groups/{id}` | |
+| GET/POST | `/api/v1/plugins` | list runtime status / register plugin |
+| PUT/DELETE | `/api/v1/plugins/{id}` | update / remove plugin |
+| GET | `/api/v1/strategies` | active custom routing strategies (`<plugin>/<name>`) |
 | GET | `/api/v1/accounts` | runtime state (cooldown, failures, in-flight) |
 | POST | `/api/v1/accounts/{provider}/{account}/reset` | clear cooldown |
 | GET | `/api/v1/models` | resolvable model names |
@@ -138,7 +141,16 @@ over stdio: `init{plugins}`, `provider.list`, `auth.methods`, `auth.authorize`,
 `auth.refresh`, `request.prepare{provider, request} → {url, headers, body}`.
 Never started when no OpenCode plugin is enabled.
 
-## 7. Plugins & wiring
+## 7. Plugins & wiring (M2)
 
-Specified in M2 (rquickjs middleware: `onRequest/onEvent/onResponse`, gateway sort hook;
-wiring via `toml_edit` / JSONC-preserving edits with backup manifests for `disconnect`).
+- **Config `[[plugins]]`**: `{ id, path, enabled = true, options = {} }`.
+- **Middleware (`sparrow-plugin-runtime`)**:
+  - Discovery: direct `*.middleware.{js,mjs}` / `*.gateway.{js,mjs}` file or directory with `package.json` `magpie.middleware` / `magpie.gateway`.
+  - Execution: pooled dedicated-thread QuickJS-NG (`rquickjs`, no `parallel`/`bindgen`) workers with scoped relative-only ES module imports, 64 MiB memory cap, 2 MiB stack cap, and monotonic interrupt timeouts (`onRequest`/`onAccount`/`onProvider`/`load`: 15s, `onResponse`/`strategies`: 5s, `onEvent`/`onUsage`: 1s). Zero threads spawned when no plugins are enabled.
+  - Hooks: `onRequest(body, ctx)` (supports `ctx.reject(status, message)`), `onAccount(account, ctx)` (deterministic HMAC-SHA256 `account.ref` keyed by `<config_dir>/account-ref.key`, `{skip: true}` skips candidate without cooldown), `onProvider(body, ctx)` (fresh per-try copy with `ctx.provider.origin`), `onEvent(ev, ctx)` (optional `events` allowlist, `null` drops, `: keepalive` & `[DONE]` pass through untouched), `onResponse(resp, ctx)` (non-streaming), `strategies[name](pool, seats, options)` (validated permutation, fail-open), and non-blocking `onUsage(row, options)` sharing the strategies worker's module state (1024-row bounded queue).
+  - Unmodified JSON integers beyond ±`9007199254740991` are preserved across JS round-trips via fast-path path-hash restoration.
+- **Agent wiring (`sparrow-wiring`)**:
+  - Adapters for Claude Code (`settings.json`), Codex (`config.toml` via `toml_edit`), and OpenCode (`opencode.jsonc`/`opencode.json`/`config.json`).
+  - Custom format-preserving JSONC editor handles `//` & `/* */` comments, trailing commas, UTF-8 BOM, CRLF/LF, and URLs containing `//`.
+  - Atomic writes preserving existing Unix file modes; backup manifest at `~/.config/sparrow/wiring.json` stores original pre-first-connect values (with SHA-256 hashes for secrets) for drift detection and one-click `disconnect` restore.
+- **Magpie import**: `sparrow import magpie [--providers <file>] [--plugins <file>] [--dry-run] [--overwrite]` converts `providers.json` (normalizing Anthropic `/v1`, multi-key pools, routing strategies, groups) and local middleware entries from `plugins.json`.

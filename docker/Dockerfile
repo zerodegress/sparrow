@@ -6,15 +6,17 @@
 ARG RUST_VERSION=1.101
 
 FROM docker.io/library/rust:${RUST_VERSION}-alpine AS builder
-RUN apk add --no-cache musl-dev
+RUN apk add --no-cache musl-dev gcc
 WORKDIR /src
 # Cache dependencies: build with manifests only first.
 COPY Cargo.toml Cargo.lock ./
 COPY crates/protocol/Cargo.toml crates/protocol/Cargo.toml
 COPY crates/core/Cargo.toml crates/core/Cargo.toml
+COPY crates/wiring/Cargo.toml crates/wiring/Cargo.toml
+COPY crates/plugin-runtime/Cargo.toml crates/plugin-runtime/Cargo.toml
 COPY crates/server/Cargo.toml crates/server/Cargo.toml
 COPY crates/cli/Cargo.toml crates/cli/Cargo.toml
-RUN for c in protocol core server; do mkdir -p crates/$c/src && echo "" > crates/$c/src/lib.rs; done \
+RUN for c in protocol core wiring plugin-runtime server; do mkdir -p crates/$c/src && echo "" > crates/$c/src/lib.rs; done \
  && mkdir -p crates/cli/src && echo "fn main(){}" > crates/cli/src/main.rs \
  && cargo build --release -p sparrow-cli --locked \
  && rm -rf crates/*/src

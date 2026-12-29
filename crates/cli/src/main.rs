@@ -1,11 +1,13 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
-use serde_json::{Value, json};
-use sparrow_core::{Engine, Strategy, config};
+use serde_json::{Map, Value, json};
+use sparrow_core::{Engine, Strategy, config, import};
 use sparrow_protocol::Protocol;
+use sparrow_wiring::{AgentKind, ConnectOptions, WiringManager};
 
 #[derive(Parser)]
 #[command(name = "sparrow", version, about = "Lightweight LLM gateway and agent model manager")]
@@ -49,6 +51,15 @@ enum Cmd {
     /// Account runtime state
     #[command(subcommand, alias = "accounts")]
     Account(AccountCmd),
+    /// Manage JS middleware & routing strategy plugins
+    #[command(subcommand, alias = "plugins")]
+    Plugin(PluginCmd),
+    /// Wire local agents (Claude Code, Codex, OpenCode) to a Sparrow gateway
+    #[command(subcommand, alias = "wiring")]
+    Wire(WireCmd),
+    /// Import configuration from other tools (e.g. Magpie)
+    #[command(subcommand)]
+    Import(ImportCmd),
     /// List resolvable model names
     Models,
     /// Show the candidate plan for a model name
@@ -112,12 +123,109 @@ enum AccountCmd {
     Reset { provider: String, account: String },
 }
 
+#[derive(Subcommand)]
+enum PluginCmd {
+    List,
+    Add {
+        path: String,
+        #[arg(long)]
+        id: Option<String>,
+        /// Plugin option as `key=value` (repeatable; values parsed as JSON when valid)
+        #[arg(long = "option")]
+        options: Vec<String>,
+    },
+    Enable {
+        id: String,
+    },
+    Disable {
+        id: String,
+    },
+    Rm {
+        id: String,
+    },
+    Strategies,
+}
+
+#[derive(Subcommand)]
+enum WireCmd {
+    Status {
+        #[arg(long)]
+        agent: Option<String>,
+        #[arg(long)]
+        path: Option<PathBuf>,
+    },
+    Connect {
+        agent: String,
+        /// Gateway URL (local or remote/container; defaults to local config listen address)
+        #[arg(long)]
+        gateway: Option<String>,
+        #[arg(long)]
+        key: Option<String>,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        small_model: Option<String>,
+        #[arg(long)]
+        sonnet: Option<String>,
+        #[arg(long)]
+        opus: Option<String>,
+        #[arg(long)]
+        haiku: Option<String>,
+        #[arg(long)]
+        path: Option<PathBuf>,
+    },
+    Disconnect {
+        agent: String,
+        #[arg(long)]
+        path: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
+enum ImportCmd {
+    Magpie {
+        #[arg(long)]
+        providers: Option<PathBuf>,
+        #[arg(long)]
+        plugins: Option<PathBuf>,
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        overwrite: bool,
+    },
+}
+
 fn parse_protocol(s: &str) -> Result<Protocol, String> {
     serde_json::from_value(json!(s)).map_err(|_| "expected openai_chat | openai_responses | anthropic | gemini".into())
 }
 
 fn parse_strategy(s: &str) -> Result<Strategy, String> {
-    serde_json::from_value(json!(s)).map_err(|_| "expected order | rotate | weight | usage".into())
+    Strategy::from_str(s)
+}
+
+fn derive_plugin_id(path: &str) -> String {
+    let base = Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or("plugin");
+    let mut s = base.to_string();
+    for ext in [".mjs", ".cjs", ".js", ".middleware", ".gateway"] {
+        if let Some(st) = s.strip_suffix(ext) {
+            s = st.to_string();
+        }
+    }
+    let cleaned: String = s.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '-' }).collect();
+    let trimmed = cleaned.trim_matches('-');
+    if trimmed.is_empty() { "plugin".into() } else { trimmed.to_string() }
+}
+
+fn parse_options(raw: &[String]) -> Result<Map<String, Value>> {
+    let mut out = Map::new();
+    for item in raw {
+        let Some((k, v)) = item.split_once('=') else {
+            bail!("option must be key=value, got {item:?}");
+        };
+        let parsed = serde_json::from_str::<Value>(v).unwrap_or_else(|_| Value::String(v.to_string()));
+        out.insert(k.trim().to_string(), parsed);
+    }
+    Ok(out)
 }
 
 struct Client {
@@ -127,7 +235,7 @@ struct Client {
 }
 
 impl Client {
-    fn new(cli: &Cli, path: &std::path::Path) -> Result<Self> {
+    fn new(cli: &Cli, path: &Path) -> Result<Self> {
         let cfg = config::load(path).unwrap_or_default();
         let base = cli.remote.url.clone().unwrap_or_else(|| {
             let listen = cfg.server.listen.replace("0.0.0.0", "127.0.0.1");
@@ -177,6 +285,14 @@ fn s(v: &Value) -> String {
     }
 }
 
+fn magpie_config_dir() -> PathBuf {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("magpie")
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
@@ -191,11 +307,13 @@ async fn main() -> Result<()> {
             println!("{}", path.display());
             Ok(())
         }
+        Cmd::Wire(w) => handle_wire(&cli, &path, w).await,
+        Cmd::Import(imp) => handle_import(&cli, &path, imp).await,
         cmd => manage(&cli, &path, cmd).await,
     }
 }
 
-async fn serve(path: &std::path::Path, listen: Option<String>) -> Result<()> {
+async fn serve(path: &Path, listen: Option<String>) -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "sparrow=info,sparrow_server=info".into()))
         .init();
@@ -212,7 +330,156 @@ async fn serve(path: &std::path::Path, listen: Option<String>) -> Result<()> {
     sparrow_server::serve(engine, &listen).await
 }
 
-async fn manage(cli: &Cli, path: &std::path::Path, cmd: &Cmd) -> Result<()> {
+async fn handle_wire(cli: &Cli, cfg_path: &Path, cmd: &WireCmd) -> Result<()> {
+    let manifest_path = cfg_path.parent().map(|p| p.join("wiring.json")).unwrap_or_else(|| PathBuf::from("wiring.json"));
+    let mgr = WiringManager::with_manifest_path(manifest_path);
+    match cmd {
+        WireCmd::Status { agent, path } => {
+            let statuses = if let Some(name) = agent {
+                vec![mgr.status(AgentKind::from_str(name)?, path.as_deref())?]
+            } else {
+                mgr.status_all()?
+            };
+            let mut rows = vec![vec!["AGENT".into(), "INSTALLED".into(), "STATE".into(), "GATEWAY".into(), "MODEL".into(), "PATH".into(), "DRIFT".into()]];
+            for st in statuses {
+                rows.push(vec![
+                    st.agent.as_str().into(),
+                    if st.installed { "yes" } else { "no" }.into(),
+                    st.state.to_string(),
+                    st.gateway_url.unwrap_or_else(|| "-".into()),
+                    st.model.unwrap_or_else(|| "-".into()),
+                    st.config_path.display().to_string(),
+                    if st.drift_reasons.is_empty() { "-".into() } else { st.drift_reasons.join("; ") },
+                ]);
+            }
+            table(rows);
+        }
+        WireCmd::Connect { agent, gateway, key, model, small_model, sonnet, opus, haiku, path } => {
+            let kind = AgentKind::from_str(agent)?;
+            let cfg = config::load(cfg_path).unwrap_or_default();
+            let gw_url = gateway.clone().unwrap_or_else(|| {
+                let listen = cfg.server.listen.replace("0.0.0.0", "127.0.0.1");
+                format!("http://{listen}")
+            });
+            let api_key = key.clone().or_else(|| if gateway.is_none() { cfg.server.api_keys.first().cloned() } else { None });
+            let mut available_models = sparrow_core::Router::models(&cfg);
+            if let Ok(client) = Client::new(cli, cfg_path)
+                && let Ok(v) = client.get("/models").await
+                && let Some(arr) = v.as_array()
+            {
+                available_models = arr.iter().filter_map(|x| x.as_str().map(str::to_string)).collect();
+            }
+            let st = mgr.connect(
+                kind,
+                &ConnectOptions {
+                    gateway_url: gw_url,
+                    api_key,
+                    model: model.clone(),
+                    small_model: small_model.clone(),
+                    sonnet: sonnet.clone(),
+                    opus: opus.clone(),
+                    haiku: haiku.clone(),
+                    available_models,
+                    config_path: path.clone(),
+                },
+            )?;
+            println!("connected {} -> {} ({})", st.agent, st.gateway_url.unwrap_or_default(), st.config_path.display());
+        }
+        WireCmd::Disconnect { agent, path } => {
+            let kind = AgentKind::from_str(agent)?;
+            let st = mgr.disconnect(kind, path.as_deref())?;
+            println!("disconnected {} ({})", st.agent, st.config_path.display());
+        }
+    }
+    Ok(())
+}
+
+async fn handle_import(cli: &Cli, cfg_path: &Path, cmd: &ImportCmd) -> Result<()> {
+    let ImportCmd::Magpie { providers, plugins, dry_run, overwrite } = cmd;
+    let magpie_dir = magpie_config_dir();
+    let prov_path = providers.clone().unwrap_or_else(|| magpie_dir.join("providers.json"));
+    let plug_path = plugins.clone().unwrap_or_else(|| magpie_dir.join("plugins.json"));
+
+    let mut cfg = config::load(cfg_path)?;
+    let mut warnings = Vec::new();
+    let mut added_providers = 0usize;
+    let mut added_groups = 0usize;
+    let mut added_plugins = 0usize;
+
+    if prov_path.exists() {
+        let text = std::fs::read_to_string(&prov_path).with_context(|| format!("reading {}", prov_path.display()))?;
+        let report = import::import_magpie_providers(&text)?;
+        warnings.extend(report.warnings);
+        for p in report.providers {
+            if let Some(slot) = cfg.providers.iter_mut().find(|x| x.id == p.id) {
+                if *overwrite {
+                    *slot = p;
+                    added_providers += 1;
+                } else {
+                    warnings.push(format!("skipped existing provider {:?} (use --overwrite to replace)", p.id));
+                }
+            } else {
+                cfg.providers.push(p);
+                added_providers += 1;
+            }
+        }
+        for g in report.groups {
+            if let Some(slot) = cfg.groups.iter_mut().find(|x| x.id == g.id) {
+                if *overwrite {
+                    *slot = g;
+                    added_groups += 1;
+                } else {
+                    warnings.push(format!("skipped existing group {:?} (use --overwrite to replace)", g.id));
+                }
+            } else {
+                cfg.groups.push(g);
+                added_groups += 1;
+            }
+        }
+    } else if providers.is_some() {
+        bail!("providers file not found: {}", prov_path.display());
+    }
+
+    if plug_path.exists() {
+        let text = std::fs::read_to_string(&plug_path).with_context(|| format!("reading {}", plug_path.display()))?;
+        let plug_dir = plug_path.parent().map(|p| p.join("plugins"));
+        let report = import::import_magpie_plugins(&text, plug_dir.as_deref())?;
+        warnings.extend(report.warnings);
+        for pl in report.plugins {
+            if let Some(slot) = cfg.plugins.iter_mut().find(|x| x.id == pl.id) {
+                if *overwrite {
+                    *slot = pl;
+                    added_plugins += 1;
+                } else {
+                    warnings.push(format!("skipped existing plugin {:?} (use --overwrite to replace)", pl.id));
+                }
+            } else {
+                cfg.plugins.push(pl);
+                added_plugins += 1;
+            }
+        }
+    } else if plugins.is_some() {
+        bail!("plugins file not found: {}", plug_path.display());
+    }
+
+    println!("imported: {added_providers} providers, {added_groups} groups, {added_plugins} plugins");
+    for w in &warnings {
+        println!("warning: {w}");
+    }
+    if !dry_run {
+        cfg.ensure_defaults();
+        config::save(cfg_path, &cfg)?;
+        println!("saved to {}", cfg_path.display());
+        if let Ok(client) = Client::new(cli, cfg_path)
+            && client.call(reqwest::Method::POST, "/config/reload", None).await.is_ok()
+        {
+            println!("reloaded running daemon");
+        }
+    }
+    Ok(())
+}
+
+async fn manage(cli: &Cli, path: &Path, cmd: &Cmd) -> Result<()> {
     use reqwest::Method;
     let c = Client::new(cli, path)?;
     match cmd {
@@ -315,7 +582,53 @@ async fn manage(cli: &Cli, path: &std::path::Path, cmd: &Cmd) -> Result<()> {
                 print(&c.call(Method::POST, &format!("/accounts/{provider}/{account}/reset"), None).await?)
             }
         },
-        Cmd::Serve { .. } | Cmd::Init => unreachable!("handled in main"),
+        Cmd::Plugin(p) => match p {
+            PluginCmd::List => {
+                let v = c.get("/plugins").await?;
+                let mut rows = vec![vec!["ID".into(), "ENABLED".into(), "HOOKS".into(), "STRATEGIES".into(), "CALLS".into(), "AVG_US".into(), "FAIL".into(), "ERROR".into()]];
+                for pl in v.as_array().into_iter().flatten() {
+                    let hooks: Vec<String> = pl["hooks"].as_array().into_iter().flatten().map(s).collect();
+                    let strats: Vec<String> = pl["strategies"].as_array().into_iter().flatten().map(s).collect();
+                    let err = pl.get("error").or_else(|| pl.get("last_error")).filter(|e| !e.is_null()).map(s).unwrap_or_else(|| "-".into());
+                    rows.push(vec![
+                        s(&pl["id"]),
+                        if pl["enabled"] == json!(true) { "yes" } else { "no" }.into(),
+                        if hooks.is_empty() { "-".into() } else { hooks.join(",") },
+                        if strats.is_empty() { "-".into() } else { strats.join(",") },
+                        s(&pl["calls"]),
+                        format!("{:.1}", pl["avg_micros"].as_f64().unwrap_or(0.0)),
+                        s(&pl["failures"]),
+                        err.chars().take(60).collect(),
+                    ]);
+                }
+                table(rows);
+            }
+            PluginCmd::Add { path, id, options } => {
+                let id = id.clone().unwrap_or_else(|| derive_plugin_id(path));
+                let opts = parse_options(options)?;
+                let abs = std::fs::canonicalize(path).map(|p| p.display().to_string()).unwrap_or_else(|_| path.clone());
+                print(&c.call(Method::POST, "/plugins", Some(json!({"id": id, "path": abs, "enabled": true, "options": opts}))).await?);
+            }
+            PluginCmd::Enable { id } | PluginCmd::Disable { id } => {
+                let enable = matches!(p, PluginCmd::Enable { .. });
+                let cfg_v = c.get("/config").await?;
+                let Some(mut entry) = cfg_v["plugins"].as_array().and_then(|a| a.iter().find(|x| x["id"] == *id)).cloned() else {
+                    bail!("plugin {id} not found");
+                };
+                entry["enabled"] = json!(enable);
+                print(&c.call(Method::PUT, &format!("/plugins/{id}"), Some(entry)).await?);
+            }
+            PluginCmd::Rm { id } => print(&c.call(Method::DELETE, &format!("/plugins/{id}"), None).await?),
+            PluginCmd::Strategies => {
+                let v = c.get("/strategies").await?;
+                let mut rows = vec![vec!["ID".into(), "NAME".into(), "PLUGIN".into()]];
+                for st in v.as_array().into_iter().flatten() {
+                    rows.push(vec![s(&st["id"]), s(&st["name"]), s(&st["plugin"])]);
+                }
+                table(rows);
+            }
+        },
+        Cmd::Serve { .. } | Cmd::Init | Cmd::Wire(_) | Cmd::Import(_) => unreachable!("handled in main"),
     }
     Ok(())
 }

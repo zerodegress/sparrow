@@ -271,3 +271,110 @@ async fn management_api() {
     let models: Value = c.get(format!("{gw}/v1/models")).bearer_auth("client-key").send().await.expect("send").json().await.expect("json");
     assert!(models["data"].as_array().expect("arr").iter().any(|m| m["id"] == "group/new"));
 }
+
+#[tokio::test]
+async fn middleware_hooks_and_custom_strategy_end_to_end() {
+    let dir = std::env::temp_dir().join(format!("sparrow-srv-mw-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let mw_path = dir.join("custom.middleware.js");
+    std::fs::write(
+        &mw_path,
+        r#"
+export function onRequest(body, ctx) {
+  if (body.reject_me) {
+    ctx.reject(403, "nope");
+    return;
+  }
+  if (body.rewrite) {
+    body.model = "good/m";
+    return body;
+  }
+}
+export function onEvent(ev) {
+  if (ev.choices && ev.choices[0] && ev.choices[0].delta && ev.choices[0].delta.content === " from upstream") {
+    ev.choices[0].delta.content = " from middleware";
+    return ev;
+  }
+}
+export const strategies = {
+  pickGood(pool, seats) {
+    // Always pick seat with key starting with "good/" first.
+    const idx = seats.map((_, i) => i);
+    idx.sort((a, b) => (seats[a].key.startsWith("good/") ? -1 : 1) - (seats[b].key.startsWith("good/") ? -1 : 1));
+    return idx;
+  }
+};
+"#,
+    )
+    .expect("write mw");
+
+    let (gw, hits, _engine) = setup().await;
+    let c = reqwest::Client::new();
+
+    // Register plugin via Management API.
+    let add = c
+        .post(format!("{gw}/api/v1/plugins"))
+        .bearer_auth("admin")
+        .json(&json!({"id": "custom", "path": mw_path.display().to_string(), "enabled": true}))
+        .send()
+        .await
+        .expect("add plugin");
+    assert_eq!(add.status(), 201);
+
+    let strats: Value = c.get(format!("{gw}/api/v1/strategies")).bearer_auth("admin").send().await.expect("strats").json().await.expect("json");
+    assert_eq!(strats[0]["id"], "custom/pickGood");
+
+    // 1. onRequest ctx.reject returns 403 in inbound protocol shape.
+    let rej = c
+        .post(format!("{gw}/v1/chat/completions"))
+        .bearer_auth("client-key")
+        .json(&json!({"model":"good/m","reject_me":true,"messages":[]}))
+        .send()
+        .await
+        .expect("send");
+    assert_eq!(rej.status(), 403);
+    assert!(rej.text().await.expect("text").contains("nope"));
+
+    // 2. onRequest rewrite + onEvent SSE mutation.
+    let stream_resp = c
+        .post(format!("{gw}/v1/chat/completions"))
+        .bearer_auth("client-key")
+        .json(&json!({"model":"missing-before-rewrite","rewrite":true,"stream":true,"messages":[{"role":"user","content":"hi"}]}))
+        .send()
+        .await
+        .expect("send");
+    assert_eq!(stream_resp.status(), 200);
+    let body = stream_resp.text().await.expect("body");
+    assert!(body.contains("from middleware"), "{body}");
+    assert!(body.contains("data: [DONE]"), "{body}");
+
+    // 3. Custom strategy routes directly to `good` instead of `bad` (so hits.bad stays 0).
+    let grp = c
+        .post(format!("{gw}/api/v1/groups"))
+        .bearer_auth("admin")
+        .json(&json!({
+            "id": "jsroute",
+            "strategy": "custom/pickGood",
+            "members": [{"provider":"bad","model":"m"},{"provider":"good","model":"m"}]
+        }))
+        .send()
+        .await
+        .expect("grp");
+    assert_eq!(grp.status(), 201);
+
+    let routed = c
+        .post(format!("{gw}/v1/chat/completions"))
+        .bearer_auth("client-key")
+        .json(&json!({"model":"group/jsroute","messages":[{"role":"user","content":"hi"}]}))
+        .send()
+        .await
+        .expect("routed");
+    assert_eq!(routed.status(), 200);
+    assert_eq!(hits.bad.load(Ordering::SeqCst), 0, "custom strategy should route straight to good");
+
+    // Clean up plugin + temp dir.
+    let del = c.delete(format!("{gw}/api/v1/plugins/custom")).bearer_auth("admin").send().await.expect("del");
+    assert_eq!(del.status(), 200);
+    let _ = std::fs::remove_dir_all(&dir);
+}

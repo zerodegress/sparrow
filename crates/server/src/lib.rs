@@ -12,6 +12,7 @@ use axum::Router;
 use axum::routing::{get, post};
 use serde::Serialize;
 use sparrow_core::{Candidate, Engine};
+use sparrow_plugin_runtime::PluginManager;
 use tokio::sync::broadcast;
 
 /// Live event pushed to `/api/v1/events`.
@@ -42,6 +43,7 @@ impl Event {
 
 pub struct AppState {
     pub engine: Arc<Engine>,
+    pub plugins: Arc<PluginManager>,
     pub http: reqwest::Client,
     pub events: broadcast::Sender<Event>,
     pub started: Instant,
@@ -52,7 +54,10 @@ impl AppState {
     pub fn new(engine: Arc<Engine>) -> anyhow::Result<Arc<Self>> {
         let http = reqwest::Client::builder().connect_timeout(Duration::from_secs(15)).pool_idle_timeout(Duration::from_secs(90)).build()?;
         let (events, _) = broadcast::channel(256);
-        Ok(Arc::new(AppState { engine, http, events, started: Instant::now(), requests: AtomicU64::new(0) }))
+        let config_dir = engine.path().and_then(|p| p.parent().map(|d| d.to_path_buf()));
+        let plugins = Arc::new(PluginManager::new(config_dir));
+        plugins.reload(&engine.config().plugins);
+        Ok(Arc::new(AppState { engine, plugins, http, events, started: Instant::now(), requests: AtomicU64::new(0) }))
     }
 
     pub fn emit(&self, ev: Event) {
@@ -70,6 +75,9 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/providers/{id}", get(mgmt::get_provider).put(mgmt::update_provider).delete(mgmt::delete_provider))
         .route("/groups", get(mgmt::list_groups).post(mgmt::create_group))
         .route("/groups/{id}", get(mgmt::get_group).put(mgmt::update_group).delete(mgmt::delete_group))
+        .route("/plugins", get(mgmt::list_plugins).post(mgmt::create_plugin))
+        .route("/plugins/{id}", axum::routing::put(mgmt::update_plugin).delete(mgmt::delete_plugin))
+        .route("/strategies", get(mgmt::list_strategies))
         .route("/accounts", get(mgmt::accounts))
         .route("/accounts/{provider}/{account}/reset", post(mgmt::reset_account))
         .route("/models", get(mgmt::models))

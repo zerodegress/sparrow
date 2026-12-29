@@ -12,7 +12,7 @@ use axum::response::{IntoResponse, Response};
 use futures_util::Stream;
 use serde_json::{Value, json};
 use sparrow_core::config::is_masked;
-use sparrow_core::{CoreError, GroupConfig, ProviderConfig, Router};
+use sparrow_core::{CoreError, GroupConfig, PluginConfig, ProviderConfig, Router};
 
 use crate::AppState;
 
@@ -63,6 +63,7 @@ pub async fn status(State(s): State<Arc<AppState>>) -> Json<Value> {
         "config_path": s.engine.path().map(|p| p.display().to_string()),
         "providers": cfg.providers.len(),
         "groups": cfg.groups.len(),
+        "plugins": cfg.plugins.len(),
         "requests_total": s.requests.load(std::sync::atomic::Ordering::Relaxed),
     }))
 }
@@ -188,12 +189,55 @@ pub async fn models(State(s): State<Arc<AppState>>) -> Json<Value> {
 }
 
 pub async fn route(State(s): State<Arc<AppState>>, Path(model): Path<String>) -> ApiResult<Value> {
-    let plan = s.engine.plan(&model)?;
+    let plan = s.engine.plan_with(&model, Some(s.plugins.as_ref()))?;
     let out: Vec<Value> = plan
         .iter()
         .map(|c| json!({"provider": c.provider.id, "account": c.account.id, "model": c.model, "protocol": c.provider.protocol}))
         .collect();
     Ok(Json(json!(out)))
+}
+
+pub async fn list_plugins(State(s): State<Arc<AppState>>) -> Json<Value> {
+    Json(json!(s.plugins.statuses()))
+}
+
+pub async fn create_plugin(State(s): State<Arc<AppState>>, Json(p): Json<PluginConfig>) -> Result<(StatusCode, Json<Value>), ApiError> {
+    s.engine.update(|c| {
+        if c.plugin(&p.id).is_some() {
+            return Err(CoreError::Conflict(format!("plugin {} exists", p.id)));
+        }
+        c.plugins.push(p.clone());
+        Ok(())
+    })?;
+    s.plugins.reload(&s.engine.config().plugins);
+    Ok((StatusCode::CREATED, Json(json!({"id": p.id}))))
+}
+
+pub async fn update_plugin(State(s): State<Arc<AppState>>, Path(id): Path<String>, Json(p): Json<PluginConfig>) -> ApiResult<Value> {
+    s.engine.update(|c| {
+        let slot = c.plugins.iter_mut().find(|x| x.id == id).ok_or_else(|| CoreError::NotFound(id.clone()))?;
+        *slot = p;
+        Ok(())
+    })?;
+    s.plugins.reload(&s.engine.config().plugins);
+    Ok(Json(json!({"ok": true})))
+}
+
+pub async fn delete_plugin(State(s): State<Arc<AppState>>, Path(id): Path<String>) -> ApiResult<Value> {
+    s.engine.update(|c| {
+        let n = c.plugins.len();
+        c.plugins.retain(|p| p.id != id);
+        if c.plugins.len() == n {
+            return Err(CoreError::NotFound(id.clone()));
+        }
+        Ok(())
+    })?;
+    s.plugins.reload(&s.engine.config().plugins);
+    Ok(Json(json!({"ok": true})))
+}
+
+pub async fn list_strategies(State(s): State<Arc<AppState>>) -> Json<Value> {
+    Json(json!(s.plugins.strategies()))
 }
 
 pub async fn config(State(s): State<Arc<AppState>>) -> Json<Value> {
@@ -202,6 +246,7 @@ pub async fn config(State(s): State<Arc<AppState>>) -> Json<Value> {
 
 pub async fn reload(State(s): State<Arc<AppState>>) -> ApiResult<Value> {
     s.engine.reload()?;
+    s.plugins.reload(&s.engine.config().plugins);
     Ok(Json(json!({"ok": true})))
 }
 

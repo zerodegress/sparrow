@@ -2,15 +2,16 @@
 //! shared [`Engine`] used by the server.
 
 pub mod config;
+pub mod import;
 pub mod pool;
 pub mod router;
 
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
-pub use config::{AccountConfig, Config, GroupConfig, GroupMember, ProviderConfig, ServerConfig, Strategy};
+pub use config::{AccountConfig, Config, GroupConfig, GroupMember, PluginConfig, ProviderConfig, ServerConfig, Strategy};
 pub use pool::{AccountKey, AccountStatus, Pool};
-pub use router::{Candidate, Router};
+pub use router::{Candidate, Router, Seat, StrategyResolver};
 
 #[derive(Debug, thiserror::Error)]
 pub enum CoreError {
@@ -54,6 +55,10 @@ impl Engine {
 
     pub fn plan(&self, model: &str) -> Result<Vec<Candidate>, CoreError> {
         self.router.plan(&self.config(), &self.pool, model)
+    }
+
+    pub fn plan_with(&self, model: &str, resolver: Option<&dyn StrategyResolver>) -> Result<Vec<Candidate>, CoreError> {
+        self.router.plan_with(&self.config(), &self.pool, model, resolver)
     }
 
     /// Apply a mutation to a copy of the config, validate, persist, then swap.

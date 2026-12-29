@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 sparrow-protocol.workspace = true
 sparrow-core.workspace = true
+sparrow-plugin-runtime.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
