@@ -197,6 +197,8 @@ pub struct PluginItem {
     #[serde(default)]
     pub strategies: Vec<String>,
     #[serde(default)]
+    pub agents: Vec<String>,
+    #[serde(default)]
     pub calls: u64,
     #[serde(default)]
     pub avg_micros: f64,
@@ -254,6 +256,16 @@ pub struct SidecarInfo {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct WiringItem {
     pub agent: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub glyph: Option<String>,
+    #[serde(default)]
+    pub plugin: Option<String>,
     pub config_path: String,
     #[serde(default)]
     pub installed: bool,

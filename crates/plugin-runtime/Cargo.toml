@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 sparrow-core.workspace = true
+sparrow-wiring.workspace = true
 rquickjs.workspace = true
 serde.workspace = true
 serde_json.workspace = true

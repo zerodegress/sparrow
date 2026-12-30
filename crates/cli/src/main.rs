@@ -236,7 +236,7 @@ fn parse_plugin_kind(s: &str) -> Result<PluginKind, String> {
 fn derive_plugin_id(path: &str) -> String {
     let base = Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or("plugin");
     let mut s = base.to_string();
-    for ext in [".mjs", ".cjs", ".js", ".middleware", ".gateway"] {
+    for ext in [".mjs", ".cjs", ".js", ".middleware", ".gateway", ".agent"] {
         if let Some(st) = s.strip_suffix(ext) {
             s = st.to_string();
         }
@@ -366,17 +366,38 @@ async fn serve(path: &Path, listen: Option<String>, uds: Option<String>) -> Resu
 async fn handle_wire(cli: &Cli, cfg_path: &Path, cmd: &WireCmd) -> Result<()> {
     let manifest_path = cfg_path.parent().map(|p| p.join("wiring.json")).unwrap_or_else(|| PathBuf::from("wiring.json"));
     let mgr = WiringManager::with_manifest_path(manifest_path);
+    let cfg = config::load(cfg_path).unwrap_or_default();
+    let plugins = sparrow_plugin_runtime::PluginManager::new(cfg_path.parent().map(Path::to_path_buf));
+    plugins.reload(&cfg.plugins);
+    let custom_specs = plugins.custom_agents();
+
     match cmd {
         WireCmd::Status { agent, path } => {
             let statuses = if let Some(name) = agent {
-                vec![mgr.status(AgentKind::from_str(name)?, path.as_deref())?]
+                if let Ok(kind) = AgentKind::from_str(name) {
+                    vec![mgr.status(kind, path.as_deref())?]
+                } else if let Some(spec) = plugins.find_custom_agent(name) {
+                    vec![mgr.status_custom(&spec, path.as_deref(), Some(&plugins))?]
+                } else {
+                    bail!("unknown agent: {name}");
+                }
             } else {
-                mgr.status_all()?
+                mgr.status_all_with_custom(&custom_specs, Some(&plugins))?
             };
-            let mut rows = vec![vec!["AGENT".into(), "INSTALLED".into(), "STATE".into(), "GATEWAY".into(), "MODEL".into(), "PATH".into(), "DRIFT".into()]];
+            let mut rows = vec![vec![
+                "AGENT".into(),
+                "NAME".into(),
+                "INSTALLED".into(),
+                "STATE".into(),
+                "GATEWAY".into(),
+                "MODEL".into(),
+                "PATH".into(),
+                "DRIFT".into(),
+            ]];
             for st in statuses {
                 rows.push(vec![
-                    st.agent.as_str().into(),
+                    st.agent,
+                    st.name,
                     if st.installed { "yes" } else { "no" }.into(),
                     st.state.to_string(),
                     st.gateway_url.unwrap_or_else(|| "-".into()),
@@ -388,8 +409,6 @@ async fn handle_wire(cli: &Cli, cfg_path: &Path, cmd: &WireCmd) -> Result<()> {
             table(rows);
         }
         WireCmd::Connect { agent, gateway, key, model, small_model, sonnet, opus, haiku, path } => {
-            let kind = AgentKind::from_str(agent)?;
-            let cfg = config::load(cfg_path).unwrap_or_default();
             let gw_url = gateway.clone().unwrap_or_else(|| {
                 let listen = cfg.server.listen.replace("0.0.0.0", "127.0.0.1");
                 format!("http://{listen}")
@@ -402,25 +421,34 @@ async fn handle_wire(cli: &Cli, cfg_path: &Path, cmd: &WireCmd) -> Result<()> {
             {
                 available_models = arr.iter().filter_map(|x| x.as_str().map(str::to_string)).collect();
             }
-            let st = mgr.connect(
-                kind,
-                &ConnectOptions {
-                    gateway_url: gw_url,
-                    api_key,
-                    model: model.clone(),
-                    small_model: small_model.clone(),
-                    sonnet: sonnet.clone(),
-                    opus: opus.clone(),
-                    haiku: haiku.clone(),
-                    available_models,
-                    config_path: path.clone(),
-                },
-            )?;
+            let opts = ConnectOptions {
+                gateway_url: gw_url,
+                api_key,
+                model: model.clone(),
+                small_model: small_model.clone(),
+                sonnet: sonnet.clone(),
+                opus: opus.clone(),
+                haiku: haiku.clone(),
+                available_models,
+                config_path: path.clone(),
+            };
+            let st = if let Ok(kind) = AgentKind::from_str(agent) {
+                mgr.connect(kind, &opts)?
+            } else if let Some(spec) = plugins.find_custom_agent(agent) {
+                mgr.connect_custom(&spec, &opts, Some(&plugins))?
+            } else {
+                bail!("unknown agent: {agent}");
+            };
             println!("connected {} -> {} ({})", st.agent, st.gateway_url.unwrap_or_default(), st.config_path.display());
         }
         WireCmd::Disconnect { agent, path } => {
-            let kind = AgentKind::from_str(agent)?;
-            let st = mgr.disconnect(kind, path.as_deref())?;
+            let st = if let Ok(kind) = AgentKind::from_str(agent) {
+                mgr.disconnect(kind, path.as_deref())?
+            } else if let Some(spec) = plugins.find_custom_agent(agent) {
+                mgr.disconnect_custom(&spec, path.as_deref(), Some(&plugins))?
+            } else {
+                bail!("unknown agent: {agent}");
+            };
             println!("disconnected {} ({})", st.agent, st.config_path.display());
         }
     }
@@ -621,16 +649,18 @@ async fn manage(cli: &Cli, path: &Path, cmd: &Cmd) -> Result<()> {
         Cmd::Plugin(p) => match p {
             PluginCmd::List => {
                 let v = c.get("/plugins").await?;
-                let mut rows = vec![vec!["ID".into(), "ENABLED".into(), "HOOKS".into(), "STRATEGIES".into(), "CALLS".into(), "AVG_US".into(), "FAIL".into(), "ERROR".into()]];
+                let mut rows = vec![vec!["ID".into(), "ENABLED".into(), "HOOKS".into(), "STRATEGIES".into(), "AGENTS".into(), "CALLS".into(), "AVG_US".into(), "FAIL".into(), "ERROR".into()]];
                 for pl in v.as_array().into_iter().flatten() {
                     let hooks: Vec<String> = pl["hooks"].as_array().into_iter().flatten().map(s).collect();
                     let strats: Vec<String> = pl["strategies"].as_array().into_iter().flatten().map(s).collect();
+                    let agents: Vec<String> = pl["agents"].as_array().into_iter().flatten().map(s).collect();
                     let err = pl.get("error").or_else(|| pl.get("last_error")).filter(|e| !e.is_null()).map(s).unwrap_or_else(|| "-".into());
                     rows.push(vec![
                         s(&pl["id"]),
                         if pl["enabled"] == json!(true) { "yes" } else { "no" }.into(),
                         if hooks.is_empty() { "-".into() } else { hooks.join(",") },
                         if strats.is_empty() { "-".into() } else { strats.join(",") },
+                        if agents.is_empty() { "-".into() } else { agents.join(",") },
                         s(&pl["calls"]),
                         format!("{:.1}", pl["avg_micros"].as_f64().unwrap_or(0.0)),
                         s(&pl["failures"]),

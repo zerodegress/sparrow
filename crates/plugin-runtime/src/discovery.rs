@@ -33,7 +33,9 @@ impl PluginCapabilitiesKind {
 
 fn is_middleware_filename(path: &Path) -> bool {
     let lower = path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_ascii_lowercase();
-    [".middleware.js", ".middleware.mjs", ".gateway.js", ".gateway.mjs"].iter().any(|ext| lower.ends_with(ext))
+    [".middleware.js", ".middleware.mjs", ".gateway.js", ".gateway.mjs", ".agent.js", ".agent.mjs"]
+        .iter()
+        .any(|ext| lower.ends_with(ext))
 }
 
 fn dir_has_host_entry(dir: &Path) -> bool {
@@ -59,7 +61,9 @@ fn dir_has_middleware_entry(dir: &Path) -> bool {
     };
     let mw = pkg.pointer("/magpie/middleware").and_then(Value::as_str).unwrap_or("");
     let gw = pkg.pointer("/magpie/gateway").and_then(Value::as_str).unwrap_or("");
-    !mw.trim().is_empty() || !gw.trim().is_empty()
+    let ag = pkg.pointer("/sparrow/agent").and_then(Value::as_str).unwrap_or("");
+    let mag = pkg.pointer("/magpie/agent").and_then(Value::as_str).unwrap_or("");
+    !mw.trim().is_empty() || !gw.trim().is_empty() || !ag.trim().is_empty() || !mag.trim().is_empty()
 }
 
 /// Classify whether a plugin runs in the QuickJS middleware runtime, the lazy
@@ -115,7 +119,7 @@ fn sanitize_short(raw: &str) -> String {
 
 fn file_short_name(file: &Path) -> String {
     let mut name = file.file_name().and_then(|n| n.to_str()).unwrap_or("plugin").to_string();
-    for ext in [".mjs", ".cjs", ".js", ".middleware", ".gateway"] {
+    for ext in [".mjs", ".cjs", ".js", ".middleware", ".gateway", ".agent"] {
         if let Some(stripped) = name.strip_suffix(ext) {
             name = stripped.to_string();
         }
@@ -136,7 +140,7 @@ pub fn discover(cfg: &PluginConfig) -> Result<DiscoveredPlugin, String> {
 
     if meta.is_file() {
         if !is_middleware_filename(&raw_path) {
-            return Err(format!("middleware file {} must end in .middleware.js/.mjs or .gateway.js/.mjs", raw_path.display()));
+            return Err(format!("plugin file {} must end in .middleware.js/.mjs, .gateway.js/.mjs, or .agent.js/.mjs", raw_path.display()));
         }
         let canon = raw_path.canonicalize().map_err(|e| format!("canonicalize {}: {e}", raw_path.display()))?;
         let root_dir = canon.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
@@ -153,7 +157,9 @@ pub fn discover(cfg: &PluginConfig) -> Result<DiscoveredPlugin, String> {
         .and_then(Value::as_str)
         .filter(|s| !s.trim().is_empty())
         .or_else(|| pkg.pointer("/magpie/gateway").and_then(Value::as_str).filter(|s| !s.trim().is_empty()))
-        .ok_or_else(|| "package.json has neither magpie.middleware nor magpie.gateway".to_string())?;
+        .or_else(|| pkg.pointer("/sparrow/agent").and_then(Value::as_str).filter(|s| !s.trim().is_empty()))
+        .or_else(|| pkg.pointer("/magpie/agent").and_then(Value::as_str).filter(|s| !s.trim().is_empty()))
+        .ok_or_else(|| "package.json has none of magpie.middleware, magpie.gateway, sparrow.agent, or magpie.agent".to_string())?;
     let joined = root_dir.join(entry_rel.trim());
     let entry_file = joined.canonicalize().map_err(|e| format!("middleware entry {entry_rel:?} not found: {e}"))?;
     if !entry_file.starts_with(&root_dir) {

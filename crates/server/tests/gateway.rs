@@ -409,9 +409,9 @@ async fn m3_web_ui_sidecar_test_wiring_and_uds() {
     assert_eq!(test_res["ok"], json!(true), "{test_res}");
     assert_eq!(test_res["preview"], json!("pong"));
 
-    // Wiring endpoint lists all 3 supported agents.
+    // Wiring endpoint lists all 5 built-in agents (claude, codex, opencode, dsh, ds-bot).
     let wiring: Value = c.get(format!("{gw}/api/v1/wiring")).bearer_auth("admin").send().await.expect("wiring").json().await.expect("json");
-    assert_eq!(wiring.as_array().map(Vec::len), Some(3));
+    assert_eq!(wiring.as_array().map(Vec::len), Some(5));
 
     // UDS listener serves /healthz and /api/v1/status.
     #[cfg(unix)]

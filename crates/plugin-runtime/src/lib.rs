@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use sparrow_core::PluginConfig;
 use sparrow_core::router::{Seat, StrategyResolver};
+use sparrow_wiring::{CustomAgentHooks, CustomAgentSpec};
 
 use crate::discovery::DiscoveredPlugin;
 pub use crate::sidecar::{SidecarFetchHead, SidecarFetchRequest, SidecarManager, SidecarProvider, SidecarStatus, SidecarTransport};
@@ -138,6 +139,8 @@ pub struct PluginStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub events: Option<Vec<String>>,
     pub strategies: Vec<String>,
+    #[serde(default)]
+    pub agents: Vec<String>,
     pub usage: bool,
     pub calls: u64,
     pub avg_micros: f64,
@@ -249,6 +252,7 @@ struct Snapshot {
     errors: Vec<(PluginConfig, String)>,
     disabled: Vec<PluginConfig>,
     strategies: HashMap<String, (Arc<LoadedPlugin>, String)>,
+    agents: HashMap<String, (Arc<LoadedPlugin>, CustomAgentSpec)>,
     has_request_hooks: bool,
     has_event_hooks: bool,
     has_response_hooks: bool,
@@ -275,6 +279,7 @@ impl PluginManager {
             errors: Vec::new(),
             disabled: Vec::new(),
             strategies: HashMap::new(),
+            agents: HashMap::new(),
             has_request_hooks: false,
             has_event_hooks: false,
             has_response_hooks: false,
@@ -291,6 +296,7 @@ impl PluginManager {
         let mut errors = Vec::new();
         let mut disabled = Vec::new();
         let mut strategies = HashMap::new();
+        let mut agents: HashMap<String, (Arc<LoadedPlugin>, CustomAgentSpec)> = HashMap::new();
         let mut has_request_hooks = false;
         let mut has_event_hooks = false;
         let mut has_response_hooks = false;
@@ -326,7 +332,7 @@ impl PluginManager {
             let caps = first.caps.clone();
             let stats = Arc::new(Stats::new());
 
-            let (points, usage_tx) = if !caps.strategies.is_empty() || caps.has_usage {
+            let (points, usage_tx) = if !caps.strategies.is_empty() || !caps.agents.is_empty() || caps.has_usage {
                 match WorkerHandle::spawn(discovered.clone(), self.timeouts.load) {
                     Ok(pt) => {
                         let pt = Arc::new(pt);
@@ -387,11 +393,28 @@ impl PluginManager {
             for s in &lp.caps.strategies {
                 strategies.insert(lp.routing_id(s), (lp.clone(), s.clone()));
             }
+            for ag in &lp.caps.agents {
+                if agents.contains_key(&ag.id) {
+                    tracing::warn!(plugin = %cfg.id, agent = %ag.id, "duplicate plugin agent id ignored");
+                    continue;
+                }
+                agents.insert(ag.id.clone(), (lp.clone(), ag.clone()));
+            }
             loaded.push(lp);
         }
 
         self.sidecar.configure(provider_plugins.clone());
-        let snap = Arc::new(Snapshot { loaded, provider_plugins, errors, disabled, strategies, has_request_hooks, has_event_hooks, has_response_hooks });
+        let snap = Arc::new(Snapshot {
+            loaded,
+            provider_plugins,
+            errors,
+            disabled,
+            strategies,
+            agents,
+            has_request_hooks,
+            has_event_hooks,
+            has_response_hooks,
+        });
         match self.snapshot.write() {
             Ok(mut g) => *g = snap,
             Err(p) => *p.into_inner() = snap,
@@ -459,6 +482,7 @@ impl PluginManager {
                 hooks: p.caps.hooks.iter().map(|h| h.as_str().to_string()).collect(),
                 events: p.caps.events.clone(),
                 strategies: p.strategy_ids.clone(),
+                agents: p.caps.agents.iter().map(|a| a.id.clone()).collect(),
                 usage: p.caps.has_usage,
                 calls,
                 avg_micros,
@@ -482,6 +506,7 @@ impl PluginManager {
                 hooks: Vec::new(),
                 events: None,
                 strategies: Vec::new(),
+                agents: Vec::new(),
                 usage: false,
                 calls: 0,
                 avg_micros: 0.0,
@@ -502,6 +527,7 @@ impl PluginManager {
                 hooks: Vec::new(),
                 events: None,
                 strategies: Vec::new(),
+                agents: Vec::new(),
                 usage: false,
                 calls: 0,
                 avg_micros: 0.0,
@@ -522,6 +548,7 @@ impl PluginManager {
                 hooks: Vec::new(),
                 events: None,
                 strategies: Vec::new(),
+                agents: Vec::new(),
                 usage: false,
                 calls: 0,
                 avg_micros: 0.0,
@@ -549,6 +576,46 @@ impl PluginManager {
 
     pub fn ref_key(&self) -> &[u8] {
         &self.ref_key
+    }
+
+    pub fn custom_agents(&self) -> Vec<CustomAgentSpec> {
+        let snap = self.current();
+        let mut out: Vec<CustomAgentSpec> = snap.agents.values().map(|(_, spec)| spec.clone()).collect();
+        out.sort_by(|a, b| a.id.cmp(&b.id));
+        out
+    }
+
+    pub fn find_custom_agent(&self, id: &str) -> Option<CustomAgentSpec> {
+        let snap = self.current();
+        snap.agents.get(&id.trim().to_ascii_lowercase()).map(|(_, spec)| spec.clone())
+    }
+}
+
+impl CustomAgentHooks for PluginManager {
+    fn connect(&self, agent_id: &str, current: &str, opts_json: &str) -> Result<(String, Option<String>), String> {
+        let snap = self.current();
+        let (lp, _) = snap.agents.get(agent_id).ok_or_else(|| format!("unknown plugin agent {agent_id:?}"))?;
+        let pt = lp.points.as_ref().ok_or_else(|| format!("plugin {} has no active worker", lp.cfg.id))?;
+        pt.call_agent_connect(agent_id.to_string(), current.to_string(), opts_json.to_string(), self.timeouts.load)
+    }
+
+    fn disconnect(&self, agent_id: &str, current: &str, previous: Option<&str>) -> Result<String, String> {
+        let snap = self.current();
+        let (lp, _) = snap.agents.get(agent_id).ok_or_else(|| format!("unknown plugin agent {agent_id:?}"))?;
+        let pt = lp.points.as_ref().ok_or_else(|| format!("plugin {} has no active worker", lp.cfg.id))?;
+        pt.call_agent_disconnect(
+            agent_id.to_string(),
+            current.to_string(),
+            previous.map(str::to_string),
+            self.timeouts.load,
+        )
+    }
+
+    fn check(&self, agent_id: &str, current: &str, state_json: &str) -> Result<Vec<String>, String> {
+        let snap = self.current();
+        let (lp, _) = snap.agents.get(agent_id).ok_or_else(|| format!("unknown plugin agent {agent_id:?}"))?;
+        let pt = lp.points.as_ref().ok_or_else(|| format!("plugin {} has no active worker", lp.cfg.id))?;
+        pt.call_agent_check(agent_id.to_string(), current.to_string(), state_json.to_string(), self.timeouts.request)
     }
 }
 

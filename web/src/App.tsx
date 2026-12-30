@@ -56,8 +56,16 @@ function ProviderBadge({ id, baseUrl = "", size = "" }: { id: string; baseUrl?: 
   );
 }
 
-function AgentBadge({ id, size = "" }: { id: string; size?: "" | "sm" | "xs" }) {
-  const meta = agentMeta(id);
+function AgentBadge({
+  id,
+  meta: override,
+  size = "",
+}: {
+  id: string;
+  meta?: { name?: string; description?: string; color?: string; glyph?: string };
+  size?: "" | "sm" | "xs";
+}) {
+  const meta = agentMeta(id, override);
   return (
     <span class={`badge-ic ${size}`} style={{ background: meta.color }}>
       {meta.glyph}
@@ -107,6 +115,7 @@ export function App() {
   const [loginErr, setLoginErr] = useState("");
   const [tab, setTab] = useState<Tab>("agents");
   const [prevTab, setPrevTab] = useState<Tab>("agents");
+  const [openAddPluginOnEnter, setOpenAddPluginOnEnter] = useState(false);
   const [toast, setToast] = useState<{ msg: string; err?: boolean } | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -326,6 +335,10 @@ export function App() {
             lang={lang}
             refresh={refresh}
             notify={notify}
+            onAddAgentPlugin={() => {
+              setOpenAddPluginOnEnter(true);
+              setTab("plugins");
+            }}
           />
         )}
         {tab === "providers" && (
@@ -356,7 +369,16 @@ export function App() {
           <GatewayView status={status} models={models} events={events} lang={lang} notify={notify} />
         )}
         {tab === "plugins" && (
-          <PluginsView plugins={plugins} strategies={strategies} sidecar={sidecar} lang={lang} refresh={refresh} notify={notify} />
+          <PluginsView
+            plugins={plugins}
+            strategies={strategies}
+            sidecar={sidecar}
+            lang={lang}
+            refresh={refresh}
+            notify={notify}
+            initialShowAdd={openAddPluginOnEnter}
+            onConsumedShowAdd={() => setOpenAddPluginOnEnter(false)}
+          />
         )}
         {tab === "settings" && (
           <SettingsView
@@ -589,13 +611,13 @@ function ModelPicker({
   );
 }
 
-function AgentsView({ wiring, providers, groups, models, lang, refresh, notify }: any) {
+function AgentsView({ wiring, providers, groups, models, lang, refresh, notify, onAddAgentPlugin }: any) {
   const [gwOverride, setGwOverride] = useState("");
   const [showRemote, setShowRemote] = useState(false);
   const [draftModels, setDraftModels] = useState<Record<string, string>>({});
   const tr = (k: Parameters<typeof t>[1]) => t(lang, k);
 
-  const connect = async (agent: string, model: string) => {
+  const connect = async (agent: string, model: string, metaName?: string) => {
     try {
       await api(`/wiring/${agent}/connect`, {
         method: "POST",
@@ -604,17 +626,17 @@ function AgentsView({ wiring, providers, groups, models, lang, refresh, notify }
           model: model || null,
         }),
       });
-      notify(`${agentMeta(agent).name} ${tr("agent_connected_toast")}`);
+      notify(`${metaName || agentMeta(agent).name} ${tr("agent_connected_toast")}`);
       await refresh();
     } catch (e: any) {
       notify(String(e?.message ?? e), true);
     }
   };
 
-  const disconnect = async (agent: string) => {
+  const disconnect = async (agent: string, metaName?: string) => {
     try {
       await api(`/wiring/${agent}/disconnect`, { method: "POST" });
-      notify(`${agentMeta(agent).name} ${tr("agent_disconnected_toast")}`);
+      notify(`${metaName || agentMeta(agent).name} ${tr("agent_disconnected_toast")}`);
       await refresh();
     } catch (e: any) {
       notify(String(e?.message ?? e), true);
@@ -628,7 +650,7 @@ function AgentsView({ wiring, providers, groups, models, lang, refresh, notify }
       <div class="list">
         {wiring.length === 0 && <div class="empty-box">{tr("empty")}</div>}
         {wiring.map((w: any) => {
-          const meta = agentMeta(w.agent);
+          const meta = agentMeta(w.agent, w);
           const isConnected = w.state === "connected";
           const isDrifted = w.state === "drifted";
           const selectedModel = draftModels[w.agent] ?? w.model ?? "";
@@ -645,9 +667,14 @@ function AgentsView({ wiring, providers, groups, models, lang, refresh, notify }
           return (
             <div class="list-item" key={w.agent}>
               <div class="row">
-                <AgentBadge id={w.agent} />
+                <AgentBadge id={w.agent} meta={w} />
                 <div class="who">
-                  <div class="who-title">{meta.name}</div>
+                  <div class="who-title">
+                    <span>{meta.name}</span>
+                    {w.plugin && (
+                      <span class="pill accent">{lang === "zh" ? "插件" : "Plugin"}</span>
+                    )}
+                  </div>
                   <div class={`who-sub ${stateClass}`} title={w.config_path}>
                     <span class={`status-dot ${stateClass}`} />
                     <span>{stateText}</span>
@@ -656,7 +683,7 @@ function AgentsView({ wiring, providers, groups, models, lang, refresh, notify }
                 </div>
 
                 {isDrifted && (
-                  <button type="button" class="btn sm" onClick={() => connect(w.agent, selectedModel)}>
+                  <button type="button" class="btn sm" onClick={() => connect(w.agent, selectedModel, meta.name)}>
                     {tr("repair")}
                   </button>
                 )}
@@ -673,7 +700,7 @@ function AgentsView({ wiring, providers, groups, models, lang, refresh, notify }
                   onPick={async (m) => {
                     setDraftModels((prev) => ({ ...prev, [w.agent]: m }));
                     if (isConnected || isDrifted) {
-                      await connect(w.agent, m);
+                      await connect(w.agent, m, meta.name);
                       notify(`${meta.name} ${tr("agent_model_updated")} ${m || tr("use_default")}`);
                     }
                   }}
@@ -683,8 +710,8 @@ function AgentsView({ wiring, providers, groups, models, lang, refresh, notify }
                   checked={isConnected || isDrifted}
                   title={isConnected ? tr("disconnected") : tr("connected")}
                   onToggle={() => {
-                    if (isConnected || isDrifted) disconnect(w.agent);
-                    else connect(w.agent, selectedModel);
+                    if (isConnected || isDrifted) disconnect(w.agent, meta.name);
+                    else connect(w.agent, selectedModel, meta.name);
                   }}
                 />
               </div>
@@ -693,21 +720,24 @@ function AgentsView({ wiring, providers, groups, models, lang, refresh, notify }
         })}
       </div>
 
-      <div style={{ marginTop: "12px", paddingLeft: "4px" }}>
+      <div style={{ marginTop: "12px", paddingLeft: "4px", display: "flex", alignItems: "center", gap: "18px", flexWrap: "wrap" }}>
+        <button type="button" class="text-link" onClick={onAddAgentPlugin}>
+          {lang === "zh" ? "＋ 通过插件添加 Agent" : "＋ Add Agent via plugin"}
+        </button>
         <button type="button" class="text-link" onClick={() => setShowRemote((v) => !v)}>
           {showRemote ? "▾" : "▸"} {tr("remote_override")}
         </button>
-        {showRemote && (
-          <div style={{ maxWidth: "460px", marginTop: "6px" }}>
-            <input
-              class="input mono"
-              placeholder={tr("remote_override_ph")}
-              value={gwOverride}
-              onInput={(e) => setGwOverride((e.target as HTMLInputElement).value)}
-            />
-          </div>
-        )}
       </div>
+      {showRemote && (
+        <div style={{ maxWidth: "460px", marginTop: "6px", paddingLeft: "4px" }}>
+          <input
+            class="input mono"
+            placeholder={tr("remote_override_ph")}
+            value={gwOverride}
+            onInput={(e) => setGwOverride((e.target as HTMLInputElement).value)}
+          />
+        </div>
+      )}
     </>
   );
 }
@@ -1913,14 +1943,21 @@ function GatewayView({ status, models, events, lang, notify }: any) {
  * 5. Plugins & Bun Sidecar View
  * ========================================================================== */
 
-function PluginsView({ plugins, strategies, sidecar, lang, refresh, notify }: any) {
-  const [showAdd, setShowAdd] = useState(false);
+function PluginsView({ plugins, strategies, sidecar, lang, refresh, notify, initialShowAdd, onConsumedShowAdd }: any) {
+  const [showAdd, setShowAdd] = useState(Boolean(initialShowAdd));
   const [id, setId] = useState("");
   const [path, setPath] = useState("");
   const [kind, setKind] = useState("auto");
   const [discovered, setDiscovered] = useState<any[]>(sidecar?.cached_providers ?? []);
   const [keyDrafts, setKeyDrafts] = useState<Record<string, string>>({});
   const tr = (k: Parameters<typeof t>[1]) => t(lang, k);
+
+  useEffect(() => {
+    if (initialShowAdd) {
+      setShowAdd(true);
+      onConsumedShowAdd?.();
+    }
+  }, [initialShowAdd]);
 
   useEffect(() => {
     if (discovered.length === 0 && sidecar?.cached_providers?.length) {
@@ -1987,12 +2024,20 @@ function PluginsView({ plugins, strategies, sidecar, lang, refresh, notify }: an
               <div class="who">
                 <div class="who-title">
                   <span>{p.id}</span>
-                  <span class={`pill ${p.kind === "provider" ? "accent" : ""}`}>
-                    {p.kind === "provider" ? tr("pl_provider") : tr("pl_middleware")}
+                  <span class={`pill ${p.kind === "provider" || p.agents?.length ? "accent" : ""}`}>
+                    {p.kind === "provider"
+                      ? tr("pl_provider")
+                      : p.agents?.length
+                        ? lang === "zh"
+                          ? `Agent 插件 (${p.agents.length})`
+                          : `Agent (${p.agents.length})`
+                        : tr("pl_middleware")}
                   </span>
                 </div>
                 <div class="who-sub mono">
-                  {p.path} · {p.calls ?? 0} {tr("pl_calls")}
+                  {p.path}
+                  {p.agents?.length ? ` · agents: ${p.agents.join(", ")}` : ""}
+                  {` · ${p.calls ?? 0} ${tr("pl_calls")}`}
                   {p.avg_micros ? ` · ${(p.avg_micros / 1000).toFixed(2)}ms` : ""}
                   {p.failures ? ` · ${p.failures} ${tr("pl_fails")}` : ""}
                 </div>
@@ -2048,7 +2093,7 @@ function PluginsView({ plugins, strategies, sidecar, lang, refresh, notify }: an
                   required
                   value={path}
                   onInput={(e) => setPath((e.target as HTMLInputElement).value)}
-                  placeholder="/path/to/plugin.middleware.js"
+                  placeholder="/path/to/plugin.middleware.js or my-agent.agent.js"
                 />
               </div>
             </div>

@@ -301,8 +301,8 @@ export interface AgentMeta {
 }
 
 const AGENTS: Record<string, AgentMeta> = {
-  "claude-code": {
-    id: "claude-code",
+  claude: {
+    id: "claude",
     name: "Claude Code",
     color: "#d97757",
     glyph: "C",
@@ -325,18 +325,46 @@ const AGENTS: Record<string, AgentMeta> = {
     desc_zh: "写入 OpenCode 配置并出现在 /models 列表里",
     desc_en: "models in OpenCode's /models",
   },
+  dsh: {
+    id: "dsh",
+    name: "DeepSeek Harness",
+    color: "#4d6bfe",
+    glyph: "DH",
+    desc_zh: "写入 cordis.patch.yml · 支持 DSH CLI 与桌面端",
+    desc_en: "writes cordis.patch.yml for DSH CLI & Desktop",
+  },
+  "ds-bot": {
+    id: "ds-bot",
+    name: "DS Bot",
+    color: "#2563eb",
+    glyph: "DB",
+    desc_zh: "写入 DS-Bot 的 cordis.patch.yml · 新建 Bot 默认使用",
+    desc_en: "writes DS-Bot cordis.patch.yml for new Bots",
+  },
 };
 
-export function agentMeta(id: string): AgentMeta {
-  const key = id.toLowerCase();
-  if (AGENTS[key]) return AGENTS[key];
+export function agentMeta(
+  id: string,
+  extra?: { name?: string; description?: string; color?: string; glyph?: string },
+): AgentMeta {
+  const raw = id.toLowerCase();
+  const key =
+    raw === "claude-code" || raw === "cc"
+      ? "claude"
+      : raw === "deepseek-harness"
+        ? "dsh"
+        : raw === "dsbot" || raw === "deepseek-bot"
+          ? "ds-bot"
+          : raw;
+  const builtin = AGENTS[key];
+  if (builtin) return builtin;
   return {
     id,
-    name: id,
-    color: "#64748b",
-    glyph: (id[0] || "A").toUpperCase(),
-    desc_zh: "通过 Sparrow 网关连接",
-    desc_en: "routed through Sparrow gateway",
+    name: extra?.name || id,
+    color: extra?.color || "#64748b",
+    glyph: extra?.glyph || (id.slice(0, 2) || "A").toUpperCase(),
+    desc_zh: extra?.description || "通过插件定义的自定义 Agent",
+    desc_en: extra?.description || "custom agent defined by plugin",
   };
 }
 

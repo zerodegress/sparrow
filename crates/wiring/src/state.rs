@@ -8,11 +8,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::{AgentKind, WiringError};
+use crate::WiringError;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WiredRecord {
-    pub agent: AgentKind,
+    pub agent: String,
     pub config_path: PathBuf,
     pub gateway_url: String,
     #[serde(default)]
@@ -29,6 +29,15 @@ pub struct WiredRecord {
     /// Raw TOML snippet of `[model_providers.sparrow]` if the user previously owned one.
     #[serde(default)]
     pub previous_toml_table: Option<String>,
+    /// Raw previous file content or YAML block snippet (used by custom `text` agents & DSH/DS-Bot).
+    #[serde(default)]
+    pub previous_raw_content: Option<String>,
+    /// Expected marker/text snapshot returned by custom `text` connect hook for drift checking.
+    #[serde(default)]
+    pub expected_text: Option<String>,
+    /// Tracked companion files (e.g. DSH `.env` / `.credentials.yaml` original entries).
+    #[serde(default)]
+    pub extra_files: BTreeMap<String, Option<String>>,
     /// Parent objects/tables created by Sparrow so `disconnect` can remove them if empty.
     #[serde(default)]
     pub created_parents: Vec<String>,

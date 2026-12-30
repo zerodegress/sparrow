@@ -11,6 +11,7 @@ path = "src/main.rs"
 [dependencies]
 sparrow-core.workspace = true
 sparrow-wiring.workspace = true
+sparrow-plugin-runtime.workspace = true
 sparrow-server.workspace = true
 sparrow-protocol.workspace = true
 serde_json.workspace = true

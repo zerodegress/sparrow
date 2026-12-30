@@ -248,3 +248,92 @@ export function onResponse(resp) {
     assert_eq!(resp_out, resp_orig);
     assert!(mgr.statuses()[0].failures >= 1);
 }
+
+#[test]
+fn agent_plugin_declarative_and_hook_roundtrip() {
+    use sparrow_wiring::{ConnectOptions, WireState, WiringManager};
+
+    let dir = TempDir::new().expect("tempdir");
+    let json_cfg = dir.path().join("mytool.json");
+    let text_cfg = dir.path().join("mytool.yml");
+    std::fs::write(&json_cfg, "{\n  \"keep\": 1\n}\n").expect("write json");
+    std::fs::write(&text_cfg, "theme: dark\n").expect("write yml");
+
+    let script = format!(
+        r##"
+export const agents = [
+  {{
+    id: "my-json-tool",
+    name: "My JSON Tool",
+    description: "Custom declarative JSON agent",
+    color: "#0ea5e9",
+    glyph: "JT",
+    configPath: {json_path},
+    format: "json",
+    fields: {{
+      baseUrl: "endpoint.url",
+      apiKey: "endpoint.key",
+      model: "defaultModel"
+    }}
+  }},
+  {{
+    id: "my-yaml-tool",
+    name: "My YAML Tool",
+    configPath: {text_path},
+    format: "text",
+    connect(current, opts) {{
+      const marker = "sparrow_url: " + opts.baseUrl;
+      return {{ content: current + marker + "\n", expectedText: marker }};
+    }},
+    disconnect(current, previous) {{
+      return previous ?? current;
+    }},
+    check(current, state) {{
+      return current.includes(state.expectedText) ? [] : ["sparrow_url missing"];
+    }}
+  }}
+];
+"##,
+        json_path = serde_json::to_string(&json_cfg.display().to_string()).expect("json"),
+        text_path = serde_json::to_string(&text_cfg.display().to_string()).expect("text"),
+    );
+
+    let cfg = write_plugin(&dir, "mytools.agent.js", &script);
+    let mgr = PluginManager::new(Some(dir.path().to_path_buf()));
+    mgr.reload(&[cfg]);
+
+    assert!(!mgr.sidecar.is_running(), "agent plugins must never spawn Bun sidecar");
+    let custom = mgr.custom_agents();
+    assert_eq!(custom.len(), 2);
+    assert_eq!(mgr.statuses()[0].agents.len(), 2);
+
+    let wm = WiringManager::with_manifest_path(dir.path().join("wiring.json"));
+    let json_spec = mgr.find_custom_agent("my-json-tool").expect("json spec");
+    let st_j = wm
+        .connect_custom(
+            &json_spec,
+            &ConnectOptions { gateway_url: "http://127.0.0.1:8787".into(), api_key: Some("k1".into()), model: Some("group/fast".into()), ..Default::default() },
+            Some(&mgr),
+        )
+        .expect("connect json");
+    assert_eq!(st_j.state, WireState::Connected);
+    assert_eq!(st_j.plugin.as_deref(), Some("mytools"));
+    assert!(std::fs::read_to_string(&json_cfg).expect("read").contains("\"url\": \"http://127.0.0.1:8787/v1\""));
+    wm.disconnect_custom(&json_spec, None, Some(&mgr)).expect("disconnect json");
+    assert!(!std::fs::read_to_string(&json_cfg).expect("read").contains("endpoint"));
+
+    let yaml_spec = mgr.find_custom_agent("my-yaml-tool").expect("yaml spec");
+    let st_y = wm
+        .connect_custom(
+            &yaml_spec,
+            &ConnectOptions { gateway_url: "http://127.0.0.1:8787".into(), ..Default::default() },
+            Some(&mgr),
+        )
+        .expect("connect yaml");
+    assert_eq!(st_y.state, WireState::Connected);
+    assert!(std::fs::read_to_string(&text_cfg).expect("read").contains("sparrow_url: http://127.0.0.1:8787/v1"));
+    std::fs::write(&text_cfg, "theme: dark\n").expect("tamper");
+    assert_eq!(wm.status_custom(&yaml_spec, None, Some(&mgr)).expect("status").state, WireState::Drifted);
+    wm.disconnect_custom(&yaml_spec, None, Some(&mgr)).expect("disconnect yaml");
+    assert_eq!(std::fs::read_to_string(&text_cfg).expect("read"), "theme: dark\n");
+}

@@ -21,8 +21,9 @@ use crate::client::{
     RouteCandidate, SidecarProviderItem, TestResult,
 };
 use crate::presets::{
-    Lang, PRESETS, PresetCategory, ProviderPreset, agent_meta, extract_host, format_duration,
-    humanize_group, lookup_provider_meta, mask_key, protocol_label, strategy_desc, strategy_label,
+    Lang, PRESETS, PresetCategory, ProviderPreset, agent_meta, agent_meta_for, extract_host,
+    format_duration, humanize_group, lookup_provider_meta, mask_key, protocol_label, strategy_desc,
+    strategy_label,
 };
 
 const PROTOCOLS: [&str; 4] = ["openai_chat", "openai_responses", "anthropic", "gemini"];
@@ -284,7 +285,7 @@ impl SparrowApp {
 
             show_add_plugin: false,
             plug_id_input: mk("my-plugin", "", false, window, cx),
-            plug_path_input: mk("/path/to/plugin.middleware.js", "", false, window, cx),
+            plug_path_input: mk("/path/to/plugin.middleware.js or my-agent.agent.js", "", false, window, cx),
             plug_kind_idx: 0,
             sidecar_key_input: mk("API Key", "", true, window, cx),
 
@@ -710,7 +711,7 @@ impl SparrowApp {
         }
 
         for (idx, w) in wiring.iter().enumerate() {
-            let meta = agent_meta(&w.agent);
+            let meta = agent_meta_for(w);
             let is_connected = w.state == "connected";
             let is_drifted = w.state == "drifted";
             let is_on = is_connected || is_drifted;
@@ -735,8 +736,8 @@ impl SparrowApp {
                 w.drift_reasons.join(", ")
             } else {
                 match self.lang {
-                    Lang::Zh => meta.desc_zh.to_string(),
-                    Lang::En => meta.desc_en.to_string(),
+                    Lang::Zh => meta.desc_zh.clone(),
+                    Lang::En => meta.desc_en.clone(),
                 }
             };
 
@@ -783,10 +784,20 @@ impl SparrowApp {
                         .gap(px(2.0))
                         .child(
                             div()
-                                .text_size(px(13.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(p.fg)
-                                .child(meta.name),
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .text_size(px(13.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(p.fg)
+                                        .child(meta.name.clone()),
+                                )
+                                .when(w.plugin.is_some(), |d| {
+                                    d.child(self.pill(self.tr("插件", "Plugin"), p.accent_soft, p.accent))
+                                }),
                         )
                         .child(
                             div()
@@ -1068,25 +1079,43 @@ impl SparrowApp {
             .gap(px(12.0))
             .child(div().text_size(px(12.5)).text_color(p.muted).px(px(2.0)).child(lead))
             .child(list)
-            // Collapsible optional remote gateway override
+            // Quick add-agent-via-plugin link + collapsible optional remote gateway override
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap(px(6.0))
                     .child(
-                        Button::new("toggle-remote-override")
-                            .label(format!(
-                                "{} {}",
-                                if self.show_remote_override { "▾" } else { "▸" },
-                                self.tr("自定义网关地址（可选）", "Custom gateway URL (optional)")
-                            ))
-                            .small()
-                            .ghost()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.show_remote_override = !this.show_remote_override;
-                                cx.notify();
-                            })),
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(12.0))
+                            .child(
+                                Button::new("add-agent-via-plugin")
+                                    .label(self.tr("＋ 通过插件添加 Agent", "＋ Add Agent via plugin"))
+                                    .small()
+                                    .ghost()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.tab = Tab::Plugins;
+                                        this.show_add_plugin = true;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("toggle-remote-override")
+                                    .label(format!(
+                                        "{} {}",
+                                        if self.show_remote_override { "▾" } else { "▸" },
+                                        self.tr("自定义网关地址（可选）", "Custom gateway URL (optional)")
+                                    ))
+                                    .small()
+                                    .ghost()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.show_remote_override = !this.show_remote_override;
+                                        cx.notify();
+                                    })),
+                            ),
                     )
                     .when(self.show_remote_override, |d| {
                         d.child(div().max_w(px(460.0)).child(Input::new(&self.wire_gw_input).small()))
@@ -2789,6 +2818,19 @@ impl SparrowApp {
             let pid_sw = pl.id.clone();
             let pid_rm = pl.id.clone();
             let is_prov = pl.kind == "provider";
+            let has_agents = !pl.agents.is_empty();
+            let badge_label = if is_prov {
+                self.tr("供应商插件", "Provider").to_string()
+            } else if has_agents {
+                format!("{} ({})", self.tr("Agent 插件", "Agent"), pl.agents.len())
+            } else {
+                self.tr("中间件", "Middleware").to_string()
+            };
+            let agent_note = if has_agents {
+                format!(" · agents: {}", pl.agents.join(", "))
+            } else {
+                String::new()
+            };
             list = list.child(
                 div()
                     .flex()
@@ -2798,7 +2840,7 @@ impl SparrowApp {
                     .px(px(16.0))
                     .py(px(12.0))
                     .when(i > 0, |d| d.border_t_1().border_color(p.line_2))
-                    .child(self.badge(if is_prov { "P" } else { "JS" }, if is_prov { 0x0891b2 } else { 0x6366f1 }, 28.0, 10.5))
+                    .child(self.badge(if is_prov { "P" } else if has_agents { "AG" } else { "JS" }, if is_prov { 0x0891b2 } else if has_agents { 0x10b981 } else { 0x6366f1 }, 28.0, 10.5))
                     .child(
                         div()
                             .flex_1()
@@ -2814,9 +2856,9 @@ impl SparrowApp {
                                     .gap(px(8.0))
                                     .child(div().text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).text_color(p.fg).child(pl.id.clone()))
                                     .child(self.pill(
-                                        if is_prov { self.tr("供应商插件", "Provider") } else { self.tr("中间件", "Middleware") },
-                                        if is_prov { p.accent_soft } else { p.pill },
-                                        if is_prov { p.accent } else { p.fg_2 },
+                                        badge_label,
+                                        if is_prov || has_agents { p.accent_soft } else { p.pill },
+                                        if is_prov || has_agents { p.accent } else { p.fg_2 },
                                     )),
                             )
                             .child(
@@ -2824,7 +2866,7 @@ impl SparrowApp {
                                     .text_size(px(11.5))
                                     .text_color(p.muted)
                                     .truncate()
-                                    .child(format!("{} · {} calls · {:.2}ms", pl.path, pl.calls, pl.avg_micros / 1000.0)),
+                                    .child(format!("{}{agent_note} · {} calls · {:.2}ms", pl.path, pl.calls, pl.avg_micros / 1000.0)),
                             ),
                     )
                     .child(

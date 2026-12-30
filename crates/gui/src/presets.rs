@@ -335,44 +335,85 @@ pub fn lookup_provider_meta(id: &str, base_url: &str) -> ProviderMeta {
 }
 
 pub struct AgentMeta {
-    pub name: &'static str,
+    pub name: String,
     pub color: u32,
-    pub glyph: &'static str,
-    pub desc_zh: &'static str,
-    pub desc_en: &'static str,
+    pub glyph: String,
+    pub desc_zh: String,
+    pub desc_en: String,
+}
+
+fn parse_hex_color(hex: &str) -> Option<u32> {
+    let clean = hex.trim().strip_prefix('#').unwrap_or(hex.trim());
+    if clean.len() == 6 {
+        u32::from_str_radix(clean, 16).ok()
+    } else {
+        None
+    }
 }
 
 pub fn agent_meta(id: &str) -> AgentMeta {
     match id.to_lowercase().as_str() {
-        "claude-code" => AgentMeta {
-            name: "Claude Code",
+        "claude" | "claude-code" | "cc" => AgentMeta {
+            name: "Claude Code".into(),
             color: 0xd97757,
-            glyph: "C",
-            desc_zh: "在 /model 里切换 opus · sonnet · haiku 档位",
-            desc_en: "switch the opus · sonnet · haiku tiers in /model",
+            glyph: "C".into(),
+            desc_zh: "在 /model 里切换 opus · sonnet · haiku 档位".into(),
+            desc_en: "switch the opus · sonnet · haiku tiers in /model".into(),
         },
         "codex" => AgentMeta {
-            name: "Codex",
+            name: "Codex".into(),
             color: 0x3b82f6,
-            glyph: ">_",
-            desc_zh: "写入 Codex 配置并出现在 /model 列表里",
-            desc_en: "models in Codex's /model",
+            glyph: ">_".into(),
+            desc_zh: "写入 Codex 配置并出现在 /model 列表里".into(),
+            desc_en: "models in Codex's /model".into(),
         },
-        "opencode" => AgentMeta {
-            name: "OpenCode",
+        "opencode" | "oc" => AgentMeta {
+            name: "OpenCode".into(),
             color: 0x52525b,
-            glyph: "OC",
-            desc_zh: "写入 OpenCode 配置并出现在 /models 列表里",
-            desc_en: "models in OpenCode's /models",
+            glyph: "OC".into(),
+            desc_zh: "写入 OpenCode 配置并出现在 /models 列表里".into(),
+            desc_en: "models in OpenCode's /models".into(),
+        },
+        "dsh" | "deepseek-harness" => AgentMeta {
+            name: "DeepSeek Harness".into(),
+            color: 0x4d6bfe,
+            glyph: "DH".into(),
+            desc_zh: "写入 cordis.patch.yml · 支持 DSH CLI 与桌面端".into(),
+            desc_en: "writes cordis.patch.yml for DSH CLI & Desktop".into(),
+        },
+        "ds-bot" | "dsbot" | "deepseek-bot" => AgentMeta {
+            name: "DS Bot".into(),
+            color: 0x2563eb,
+            glyph: "DB".into(),
+            desc_zh: "写入 DS-Bot 的 cordis.patch.yml · 新建 Bot 默认使用".into(),
+            desc_en: "writes DS-Bot cordis.patch.yml for new Bots".into(),
         },
         _ => AgentMeta {
-            name: "Agent",
+            name: id.to_string(),
             color: 0x64748b,
-            glyph: "A",
-            desc_zh: "通过 Sparrow 网关连接",
-            desc_en: "routed through Sparrow gateway",
+            glyph: id.chars().take(2).collect::<String>().to_ascii_uppercase(),
+            desc_zh: "通过插件定义的自定义 Agent".into(),
+            desc_en: "custom agent defined by plugin".into(),
         },
     }
+}
+
+pub fn agent_meta_for(item: &crate::client::WiringItem) -> AgentMeta {
+    let mut base = agent_meta(&item.agent);
+    if let Some(n) = item.name.as_deref().filter(|s| !s.trim().is_empty()) {
+        base.name = n.to_string();
+    }
+    if let Some(c) = item.color.as_deref().and_then(parse_hex_color) {
+        base.color = c;
+    }
+    if let Some(g) = item.glyph.as_deref().filter(|s| !s.trim().is_empty()) {
+        base.glyph = g.to_string();
+    }
+    if let Some(d) = item.description.as_deref().filter(|s| !s.trim().is_empty()) {
+        base.desc_zh = d.to_string();
+        base.desc_en = d.to_string();
+    }
+    base
 }
 
 pub fn mask_key(key: &str) -> String {

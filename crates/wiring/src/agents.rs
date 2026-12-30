@@ -42,10 +42,14 @@ pub fn default_config_path(agent: AgentKind) -> PathBuf {
             }
             dir.join("opencode.json")
         }
+        AgentKind::Dsh | AgentKind::DsBot => crate::dsh::default_config_path(agent),
     }
 }
 
 pub fn is_installed(agent: AgentKind, path: &Path) -> bool {
+    if matches!(agent, AgentKind::Dsh | AgentKind::DsBot) {
+        return crate::dsh::is_installed(agent, path);
+    }
     if path.exists() || path.parent().is_some_and(|p| p.exists()) {
         return true;
     }
@@ -53,6 +57,7 @@ pub fn is_installed(agent: AgentKind, path: &Path) -> bool {
         AgentKind::Claude => "claude",
         AgentKind::Codex => "codex",
         AgentKind::OpenCode => "opencode",
+        AgentKind::Dsh | AgentKind::DsBot => unreachable!(),
     };
     if let Some(paths) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&paths) {
@@ -70,7 +75,7 @@ pub fn normalize_gateway_root(raw: &str) -> String {
     s.strip_suffix("/v1").unwrap_or(s).trim_end_matches('/').to_string()
 }
 
-fn urls_equivalent(a: &str, b: &str) -> bool {
+pub(crate) fn urls_equivalent(a: &str, b: &str) -> bool {
     let norm = |u: &str| u.trim().trim_end_matches('/').replace("://localhost", "://127.0.0.1");
     norm(a) == norm(b)
 }
@@ -132,7 +137,7 @@ pub fn connect_claude(path: &Path, opts: &ConnectOptions, existing: Option<&Wire
     }
     write_config(path, &src)?;
     Ok(WiredRecord {
-        agent: AgentKind::Claude,
+        agent: AgentKind::Claude.as_str().to_string(),
         config_path: path.to_path_buf(),
         gateway_url: root,
         model: opts.model.clone(),
@@ -140,6 +145,9 @@ pub fn connect_claude(path: &Path, opts: &ConnectOptions, existing: Option<&Wire
         expected_hashes,
         previous,
         previous_toml_table: None,
+        previous_raw_content: None,
+        expected_text: None,
+        extra_files: BTreeMap::new(),
         created_parents,
         file_existed: existing.map(|r| r.file_existed).unwrap_or(existed),
         wired_at_unix: now_unix(),
@@ -177,15 +185,7 @@ fn disconnect_json_agent(rec: &WiredRecord) -> Result<(), WiringError> {
 fn status_json_agent(agent: AgentKind, path: &Path, rec: Option<&WiredRecord>) -> AgentStatus {
     let installed = is_installed(agent, path);
     let Some(rec) = rec else {
-        return AgentStatus {
-            agent,
-            config_path: path.to_path_buf(),
-            installed,
-            state: WireState::Disconnected,
-            gateway_url: None,
-            model: None,
-            drift_reasons: Vec::new(),
-        };
+        return AgentStatus::disconnected_builtin(agent, path.to_path_buf(), installed);
     };
     let mut drift = Vec::new();
     match std::fs::read_to_string(&rec.config_path) {
@@ -220,15 +220,12 @@ fn status_json_agent(agent: AgentKind, path: &Path, rec: Option<&WiredRecord>) -
         }
         Err(_) => drift.push("config file is missing or unreadable".into()),
     }
-    AgentStatus {
-        agent,
-        config_path: rec.config_path.clone(),
-        installed,
-        state: if drift.is_empty() { WireState::Connected } else { WireState::Drifted },
-        gateway_url: Some(rec.gateway_url.clone()),
-        model: rec.model.clone(),
-        drift_reasons: drift,
-    }
+    let mut st = AgentStatus::disconnected_builtin(agent, rec.config_path.clone(), installed);
+    st.state = if drift.is_empty() { WireState::Connected } else { WireState::Drifted };
+    st.gateway_url = Some(rec.gateway_url.clone());
+    st.model = rec.model.clone();
+    st.drift_reasons = drift;
+    st
 }
 
 // ---------------------------------------------------------------------------
@@ -294,7 +291,7 @@ pub fn connect_opencode(path: &Path, opts: &ConnectOptions, existing: Option<&Wi
 
     write_config(path, &src)?;
     Ok(WiredRecord {
-        agent: AgentKind::OpenCode,
+        agent: AgentKind::OpenCode.as_str().to_string(),
         config_path: path.to_path_buf(),
         gateway_url: root,
         model: opts.model.clone(),
@@ -302,6 +299,9 @@ pub fn connect_opencode(path: &Path, opts: &ConnectOptions, existing: Option<&Wi
         expected_hashes,
         previous,
         previous_toml_table: None,
+        previous_raw_content: None,
+        expected_text: None,
+        extra_files: BTreeMap::new(),
         created_parents,
         file_existed: existing.map(|r| r.file_existed).unwrap_or(existed),
         wired_at_unix: now_unix(),
@@ -367,7 +367,7 @@ pub fn connect_codex(path: &Path, opts: &ConnectOptions, existing: Option<&Wired
 
     write_config(path, &doc.to_string())?;
     Ok(WiredRecord {
-        agent: AgentKind::Codex,
+        agent: AgentKind::Codex.as_str().to_string(),
         config_path: path.to_path_buf(),
         gateway_url: root,
         model: opts.model.clone(),
@@ -375,6 +375,9 @@ pub fn connect_codex(path: &Path, opts: &ConnectOptions, existing: Option<&Wired
         expected_hashes,
         previous,
         previous_toml_table,
+        previous_raw_content: None,
+        expected_text: None,
+        extra_files: BTreeMap::new(),
         created_parents,
         file_existed: existing.map(|r| r.file_existed).unwrap_or(existed),
         wired_at_unix: now_unix(),
@@ -419,15 +422,7 @@ fn disconnect_codex(rec: &WiredRecord) -> Result<(), WiringError> {
 fn status_codex(path: &Path, rec: Option<&WiredRecord>) -> AgentStatus {
     let installed = is_installed(AgentKind::Codex, path);
     let Some(rec) = rec else {
-        return AgentStatus {
-            agent: AgentKind::Codex,
-            config_path: path.to_path_buf(),
-            installed,
-            state: WireState::Disconnected,
-            gateway_url: None,
-            model: None,
-            drift_reasons: Vec::new(),
-        };
+        return AgentStatus::disconnected_builtin(AgentKind::Codex, path.to_path_buf(), installed);
     };
     let mut drift = Vec::new();
     match std::fs::read_to_string(&rec.config_path) {
@@ -458,15 +453,12 @@ fn status_codex(path: &Path, rec: Option<&WiredRecord>) -> AgentStatus {
         },
         Err(_) => drift.push("config file is missing or unreadable".into()),
     }
-    AgentStatus {
-        agent: AgentKind::Codex,
-        config_path: rec.config_path.clone(),
-        installed,
-        state: if drift.is_empty() { WireState::Connected } else { WireState::Drifted },
-        gateway_url: Some(rec.gateway_url.clone()),
-        model: rec.model.clone(),
-        drift_reasons: drift,
-    }
+    let mut st = AgentStatus::disconnected_builtin(AgentKind::Codex, rec.config_path.clone(), installed);
+    st.state = if drift.is_empty() { WireState::Connected } else { WireState::Drifted };
+    st.gateway_url = Some(rec.gateway_url.clone());
+    st.model = rec.model.clone();
+    st.drift_reasons = drift;
+    st
 }
 
 fn lookup_toml_str<'a>(doc: &'a DocumentMut, path: &str) -> Option<&'a str> {
@@ -486,13 +478,16 @@ pub fn connect(agent: AgentKind, path: &Path, opts: &ConnectOptions, existing: O
         AgentKind::Claude => connect_claude(path, opts, existing),
         AgentKind::Codex => connect_codex(path, opts, existing),
         AgentKind::OpenCode => connect_opencode(path, opts, existing),
+        AgentKind::Dsh | AgentKind::DsBot => crate::dsh::connect(agent, path, opts, existing),
     }
 }
 
 pub fn disconnect(rec: &WiredRecord) -> Result<(), WiringError> {
-    match rec.agent {
-        AgentKind::Claude | AgentKind::OpenCode => disconnect_json_agent(rec),
-        AgentKind::Codex => disconnect_codex(rec),
+    match rec.agent.as_str() {
+        "claude" | "opencode" => disconnect_json_agent(rec),
+        "codex" => disconnect_codex(rec),
+        "dsh" | "ds-bot" => crate::dsh::disconnect(rec),
+        other => Err(WiringError::UnknownAgent(other.to_string())),
     }
 }
 
@@ -500,5 +495,6 @@ pub fn status(agent: AgentKind, path: &Path, rec: Option<&WiredRecord>) -> Agent
     match agent {
         AgentKind::Claude | AgentKind::OpenCode => status_json_agent(agent, path, rec),
         AgentKind::Codex => status_codex(path, rec),
+        AgentKind::Dsh | AgentKind::DsBot => crate::dsh::status(agent, path, rec),
     }
 }

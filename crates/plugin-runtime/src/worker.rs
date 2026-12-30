@@ -15,6 +15,9 @@ use rquickjs::module::Declared;
 use rquickjs::{Context, Ctx, Error as JsError, Function, Module, Object, Persistent, Promise, Runtime, Value};
 use tokio::sync::oneshot;
 
+use sparrow_wiring::{AgentKind, CustomAgentFields, CustomAgentFormat, CustomAgentSpec};
+use std::str::FromStr;
+
 use crate::bigint::{restore_unsafe_ints, scan_unsafe_ints};
 use crate::discovery::{DiscoveredPlugin, is_valid_strategy_name};
 use crate::{HookKind, Reject};
@@ -36,6 +39,7 @@ pub struct WorkerCapabilities {
     pub hooks: Vec<HookKind>,
     pub events: Option<Vec<String>>,
     pub strategies: Vec<String>,
+    pub agents: Vec<CustomAgentSpec>,
     pub has_usage: bool,
 }
 
@@ -77,6 +81,27 @@ pub enum WorkerCmd {
         options_json: String,
         limit: Duration,
         reply: mpsc::Sender<Result<(), String>>,
+    },
+    CallAgentConnect {
+        agent_id: String,
+        current: String,
+        opts_json: String,
+        limit: Duration,
+        reply: mpsc::Sender<Result<(String, Option<String>), String>>,
+    },
+    CallAgentDisconnect {
+        agent_id: String,
+        current: String,
+        previous: Option<String>,
+        limit: Duration,
+        reply: mpsc::Sender<Result<String, String>>,
+    },
+    CallAgentCheck {
+        agent_id: String,
+        current: String,
+        state_json: String,
+        limit: Duration,
+        reply: mpsc::Sender<Result<Vec<String>, String>>,
     },
 }
 
@@ -137,6 +162,30 @@ impl WorkerHandle {
             .send(WorkerCmd::CallUsage { row_json, options_json, limit, reply })
             .map_err(|_| "JS worker closed".to_string())?;
         rx.recv_timeout(limit + Duration::from_millis(500)).map_err(|_| "onUsage timed out".to_string())?
+    }
+
+    pub fn call_agent_connect(&self, agent_id: String, current: String, opts_json: String, limit: Duration) -> Result<(String, Option<String>), String> {
+        let (reply, rx) = mpsc::channel();
+        self.tx
+            .send(WorkerCmd::CallAgentConnect { agent_id, current, opts_json, limit, reply })
+            .map_err(|_| "JS worker closed".to_string())?;
+        rx.recv_timeout(limit + Duration::from_millis(500)).map_err(|_| "agent connect timed out".to_string())?
+    }
+
+    pub fn call_agent_disconnect(&self, agent_id: String, current: String, previous: Option<String>, limit: Duration) -> Result<String, String> {
+        let (reply, rx) = mpsc::channel();
+        self.tx
+            .send(WorkerCmd::CallAgentDisconnect { agent_id, current, previous, limit, reply })
+            .map_err(|_| "JS worker closed".to_string())?;
+        rx.recv_timeout(limit + Duration::from_millis(500)).map_err(|_| "agent disconnect timed out".to_string())?
+    }
+
+    pub fn call_agent_check(&self, agent_id: String, current: String, state_json: String, limit: Duration) -> Result<Vec<String>, String> {
+        let (reply, rx) = mpsc::channel();
+        self.tx
+            .send(WorkerCmd::CallAgentCheck { agent_id, current, state_json, limit, reply })
+            .map_err(|_| "JS worker closed".to_string())?;
+        rx.recv_timeout(limit + Duration::from_millis(500)).map_err(|_| "agent check timed out".to_string())?
     }
 }
 
@@ -307,10 +356,104 @@ impl Guard {
     }
 }
 
+struct CompiledAgentHooks {
+    connect: Option<Persistent<Function<'static>>>,
+    disconnect: Option<Persistent<Function<'static>>>,
+    check: Option<Persistent<Function<'static>>>,
+}
+
 struct CompiledHooks {
     hooks: HashMap<HookKind, Persistent<Function<'static>>>,
     strategies: HashMap<String, Persistent<Function<'static>>>,
+    agents: HashMap<String, CompiledAgentHooks>,
     on_usage: Option<Persistent<Function<'static>>>,
+}
+
+fn is_valid_agent_id(id: &str) -> bool {
+    let mut chars = id.chars();
+    let Some(first) = chars.next() else { return false };
+    first.is_ascii_lowercase()
+        || first.is_ascii_digit()
+            && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_'))
+}
+
+fn parse_agent_spec<'js>(
+    ctx: &Ctx<'js>,
+    plugin_id: &str,
+    obj: &Object<'js>,
+) -> Result<(CustomAgentSpec, CompiledAgentHooks), String> {
+    let id: String = obj.get("id").map_err(|_| "agent definition missing string `id`".to_string())?;
+    let id = id.trim().to_ascii_lowercase();
+    if !is_valid_agent_id(&id) {
+        return Err(format!("invalid agent id {id:?}; use lowercase letters, digits, '-' or '_'"));
+    }
+    if AgentKind::from_str(&id).is_ok() {
+        return Err(format!("agent id {id:?} conflicts with built-in agent"));
+    }
+    let name: String = obj.get::<_, Option<String>>("name").ok().flatten().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| id.clone());
+    let description: Option<String> = obj.get::<_, Option<String>>("description").ok().flatten();
+    let color: Option<String> = obj.get::<_, Option<String>>("color").ok().flatten();
+    let glyph: Option<String> = obj.get::<_, Option<String>>("glyph").ok().flatten();
+    let binary: Option<String> = obj.get::<_, Option<String>>("binary").ok().flatten();
+    let config_path: String = obj
+        .get::<_, Option<String>>("configPath")
+        .ok()
+        .flatten()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| format!("agent {id:?} missing string `configPath`"))?;
+    let base_url_suffix: String = obj
+        .get::<_, Option<String>>("baseUrlSuffix")
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| "/v1".into());
+    let fmt_str: String = obj
+        .get::<_, Option<String>>("format")
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| "json".into())
+        .to_ascii_lowercase();
+    let format = match fmt_str.as_str() {
+        "json" => CustomAgentFormat::Json,
+        "jsonc" => CustomAgentFormat::Jsonc,
+        "toml" => CustomAgentFormat::Toml,
+        "env" => CustomAgentFormat::Env,
+        "text" | "yaml" | "yml" | "ini" => CustomAgentFormat::Text,
+        other => return Err(format!("agent {id:?} has unsupported format {other:?}")),
+    };
+    let fields: Option<CustomAgentFields> = match obj.get::<_, Value<'js>>("fields").ok() {
+        Some(v) if v.is_object() => {
+            let s = ctx
+                .json_stringify(&v)
+                .map_err(|e| format_js_error(ctx, e))?
+                .and_then(|j| j.to_string().ok())
+                .unwrap_or_else(|| "{}".into());
+            Some(serde_json::from_str(&s).map_err(|e| format!("agent {id:?} invalid `fields`: {e}"))?)
+        }
+        _ => None,
+    };
+    let connect = obj.get::<_, Option<Function<'js>>>("connect").ok().flatten().map(|f| Persistent::save(ctx, f));
+    let disconnect = obj.get::<_, Option<Function<'js>>>("disconnect").ok().flatten().map(|f| Persistent::save(ctx, f));
+    let check = obj.get::<_, Option<Function<'js>>>("check").ok().flatten().map(|f| Persistent::save(ctx, f));
+    if fields.is_none() && connect.is_none() {
+        return Err(format!("agent {id:?} must declare either `fields` or a `connect` hook"));
+    }
+    let spec = CustomAgentSpec {
+        id,
+        name,
+        description,
+        color,
+        glyph,
+        plugin: plugin_id.to_string(),
+        config_path,
+        binary,
+        format,
+        base_url_suffix,
+        fields,
+        has_connect_hook: connect.is_some(),
+        has_disconnect_hook: disconnect.is_some(),
+        has_check_hook: check.is_some(),
+    };
+    Ok((spec, CompiledAgentHooks { connect, disconnect, check }))
 }
 
 fn run_worker(
@@ -428,12 +571,38 @@ fn run_worker(
             strategy_names.sort();
         }
 
-        if hooks.is_empty() && strategies.is_empty() && on_usage.is_none() {
-            return Err("exports none of onRequest, onAccount, onProvider, onEvent, onResponse, strategies, or onUsage".into());
+        let mut agent_hooks = HashMap::new();
+        let mut agent_specs = Vec::new();
+        if let Some(agents_val) = find_export(&ns, default_obj.as_ref(), "agents") {
+            let Some(arr) = agents_val.into_array() else {
+                return Err("agents export must be an array".into());
+            };
+            for item in arr.iter::<Object<'_>>() {
+                let obj = item.map_err(|e| format_js_error(&ctx, e))?;
+                let (spec, hk) = parse_agent_spec(&ctx, &plugin.id, &obj)?;
+                agent_hooks.insert(spec.id.clone(), hk);
+                agent_specs.push(spec);
+            }
+        } else if let Some(agent_val) = find_export(&ns, default_obj.as_ref(), "agent")
+            && let Some(obj) = agent_val.into_object()
+        {
+            let (spec, hk) = parse_agent_spec(&ctx, &plugin.id, &obj)?;
+            agent_hooks.insert(spec.id.clone(), hk);
+            agent_specs.push(spec);
         }
 
-        let caps = WorkerCapabilities { hooks: hook_list, events, strategies: strategy_names, has_usage: on_usage.is_some() };
-        Ok((CompiledHooks { hooks, strategies, on_usage }, caps))
+        if hooks.is_empty() && strategies.is_empty() && agent_specs.is_empty() && on_usage.is_none() {
+            return Err("exports none of onRequest, onAccount, onProvider, onEvent, onResponse, strategies, agents, or onUsage".into());
+        }
+
+        let caps = WorkerCapabilities {
+            hooks: hook_list,
+            events,
+            strategies: strategy_names,
+            agents: agent_specs,
+            has_usage: on_usage.is_some(),
+        };
+        Ok((CompiledHooks { hooks, strategies, agents: agent_hooks, on_usage }, caps))
     });
 
     let compiled = match init_result {
@@ -607,6 +776,80 @@ fn run_worker(
                         return Err("onUsage timed out".into());
                     }
                     call_res.map(|_| ()).map_err(|e| format_js_error(&ctx, e))
+                });
+                let _ = reply.send(res);
+            }
+            WorkerCmd::CallAgentConnect { agent_id, current, opts_json, limit, reply } => {
+                let res = ctx.with(|ctx| -> Result<(String, Option<String>), String> {
+                    let pf = compiled
+                        .agents
+                        .get(&agent_id)
+                        .and_then(|a| a.connect.as_ref())
+                        .ok_or_else(|| format!("agent {agent_id:?} has no connect hook"))?;
+                    let func = pf.clone().restore(&ctx).map_err(|e| format_js_error(&ctx, e))?;
+                    let opts_val = ctx.json_parse(opts_json.as_bytes()).map_err(|e| format_js_error(&ctx, e))?;
+                    guard.arm(limit);
+                    let call_res = func.call::<_, Value<'_>>((current, opts_val)).and_then(settle_value);
+                    let was_timeout = guard.disarm();
+                    if was_timeout {
+                        return Err("agent connect timed out".into());
+                    }
+                    let val = call_res.map_err(|e| format_js_error(&ctx, e))?;
+                    if let Some(s) = val.as_string() {
+                        Ok((s.to_string().map_err(|e| format_js_error(&ctx, e))?, None))
+                    } else if let Some(obj) = val.as_object() {
+                        let content: String = obj.get("content").map_err(|_| "connect hook object must contain string `content`".to_string())?;
+                        let expected_text: Option<String> = obj.get::<_, Option<String>>("expectedText").ok().flatten();
+                        Ok((content, expected_text))
+                    } else {
+                        Err("connect hook must return a string or { content, expectedText }".into())
+                    }
+                });
+                let _ = reply.send(res);
+            }
+            WorkerCmd::CallAgentDisconnect { agent_id, current, previous, limit, reply } => {
+                let res = ctx.with(|ctx| -> Result<String, String> {
+                    let pf = compiled
+                        .agents
+                        .get(&agent_id)
+                        .and_then(|a| a.disconnect.as_ref())
+                        .ok_or_else(|| format!("agent {agent_id:?} has no disconnect hook"))?;
+                    let func = pf.clone().restore(&ctx).map_err(|e| format_js_error(&ctx, e))?;
+                    guard.arm(limit);
+                    let call_res = func.call::<_, Value<'_>>((current, previous)).and_then(settle_value);
+                    let was_timeout = guard.disarm();
+                    if was_timeout {
+                        return Err("agent disconnect timed out".into());
+                    }
+                    let val = call_res.map_err(|e| format_js_error(&ctx, e))?;
+                    val.as_string()
+                        .ok_or_else(|| "disconnect hook must return a string".to_string())?
+                        .to_string()
+                        .map_err(|e| format_js_error(&ctx, e))
+                });
+                let _ = reply.send(res);
+            }
+            WorkerCmd::CallAgentCheck { agent_id, current, state_json, limit, reply } => {
+                let res = ctx.with(|ctx| -> Result<Vec<String>, String> {
+                    let pf = compiled
+                        .agents
+                        .get(&agent_id)
+                        .and_then(|a| a.check.as_ref())
+                        .ok_or_else(|| format!("agent {agent_id:?} has no check hook"))?;
+                    let func = pf.clone().restore(&ctx).map_err(|e| format_js_error(&ctx, e))?;
+                    let state_val = ctx.json_parse(state_json.as_bytes()).map_err(|e| format_js_error(&ctx, e))?;
+                    guard.arm(limit);
+                    let call_res = func.call::<_, Value<'_>>((current, state_val)).and_then(settle_value);
+                    let was_timeout = guard.disarm();
+                    if was_timeout {
+                        return Err("agent check timed out".into());
+                    }
+                    let val = call_res.map_err(|e| format_js_error(&ctx, e))?;
+                    if val.is_undefined() || val.is_null() {
+                        return Ok(Vec::new());
+                    }
+                    let arr = val.into_array().ok_or_else(|| "check hook must return string array or null".to_string())?;
+                    Ok(arr.iter::<String>().flatten().collect())
                 });
                 let _ = reply.send(res);
             }

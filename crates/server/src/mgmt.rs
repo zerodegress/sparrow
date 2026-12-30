@@ -401,7 +401,10 @@ pub async fn sidecar_remove_auth(State(s): State<Arc<AppState>>, Path((provider,
 
 pub async fn list_wiring(State(s): State<Arc<AppState>>) -> ApiResult<Value> {
     let mgr = wiring_manager(&s);
-    let statuses = mgr.status_all().map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let custom = s.plugins.custom_agents();
+    let statuses = mgr
+        .status_all_with_custom(&custom, Some(s.plugins.as_ref()))
+        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok(Json(json!(statuses)))
 }
 
@@ -420,33 +423,43 @@ pub struct WireConnectReq {
 }
 
 pub async fn connect_wiring(State(s): State<Arc<AppState>>, Path(agent): Path<String>, body: Option<Json<WireConnectReq>>) -> ApiResult<Value> {
-    let kind: AgentKind = agent.parse().map_err(|e: sparrow_wiring::WiringError| ApiError(StatusCode::BAD_REQUEST, e.to_string()))?;
     let req = body.map(|b| b.0).unwrap_or_default();
     let cfg = s.engine.config();
     let gw = req.gateway_url.unwrap_or_else(|| format!("http://{}", cfg.server.listen.replace("0.0.0.0", "127.0.0.1")));
     let api_key = req.api_key.or_else(|| cfg.server.api_keys.first().cloned());
+    let opts = ConnectOptions {
+        gateway_url: gw,
+        api_key,
+        model: req.model,
+        small_model: req.small_model,
+        available_models: Router::models(&cfg),
+        config_path: req.config_path,
+        ..Default::default()
+    };
     let mgr = wiring_manager(&s);
-    let st = mgr
-        .connect(
-            kind,
-            &ConnectOptions {
-                gateway_url: gw,
-                api_key,
-                model: req.model,
-                small_model: req.small_model,
-                available_models: Router::models(&cfg),
-                config_path: req.config_path,
-                ..Default::default()
-            },
-        )
-        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let st = if let Ok(kind) = agent.parse::<AgentKind>() {
+        mgr.connect(kind, &opts)
+            .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    } else if let Some(spec) = s.plugins.find_custom_agent(&agent) {
+        mgr.connect_custom(&spec, &opts, Some(s.plugins.as_ref()))
+            .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    } else {
+        return Err(ApiError(StatusCode::BAD_REQUEST, format!("unknown agent: {agent}")));
+    };
     Ok(Json(json!(st)))
 }
 
 pub async fn disconnect_wiring(State(s): State<Arc<AppState>>, Path(agent): Path<String>) -> ApiResult<Value> {
-    let kind: AgentKind = agent.parse().map_err(|e: sparrow_wiring::WiringError| ApiError(StatusCode::BAD_REQUEST, e.to_string()))?;
     let mgr = wiring_manager(&s);
-    let st = mgr.disconnect(kind, None).map_err(|e| ApiError(StatusCode::BAD_REQUEST, e.to_string()))?;
+    let st = if let Ok(kind) = agent.parse::<AgentKind>() {
+        mgr.disconnect(kind, None)
+            .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e.to_string()))?
+    } else if let Some(spec) = s.plugins.find_custom_agent(&agent) {
+        mgr.disconnect_custom(&spec, None, Some(s.plugins.as_ref()))
+            .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e.to_string()))?
+    } else {
+        return Err(ApiError(StatusCode::BAD_REQUEST, format!("unknown agent: {agent}")));
+    };
     Ok(Json(json!(st)))
 }
 
