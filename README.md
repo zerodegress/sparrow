@@ -1,5 +1,7 @@
 # Sparrow
 
+**中文** | [English](./README_EN.md)
+
 轻量级、低内存占用的 Rust LLM 网关与多 Agent 模型管理工具，灵感来自 [`yetone/magpie`](https://github.com/yetone/magpie)。
 
 > Sparrow 刻意保持极简，仅聚焦核心四项能力（统一网关、账号池反代、路由组故障转移、Agent 自动接入）及双运行时插件兼容，不包含 Library/MCP 路由、Memory、Artifacts、会话聚合、TUI、隐私脱敏、Sync & Backup 或 HTML Page 插件。架构细节见 [DESIGN.md](./DESIGN.md)，贡献与 AI Agent 协作规则见 [AGENTS.md](./AGENTS.md)。
