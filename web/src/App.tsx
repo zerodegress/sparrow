@@ -20,7 +20,6 @@ import {
   formatDuration,
   humanizeGroupId,
   lookupProviderMeta,
-  maskKey,
 } from "./presets";
 
 type Tab = "agents" | "providers" | "routing" | "gateway" | "plugins" | "settings";
@@ -759,23 +758,22 @@ function ProvidersView({ providers, accounts, wiring, lang, refresh, notify }: a
     wiring.filter((w: any) => w.state === "connected" && typeof w.model === "string" && w.model.startsWith(`${providerId}/`));
 
   const providerHealth = (p: any) => {
+    if (!p.enabled) {
+      return { cls: "err", text: tr("disabled") };
+    }
     const runtimes = accounts.filter((a: any) => a.provider === p.id);
     const cooling = runtimes.find((a: any) => a.status === "cooldown");
     if (cooling) {
       return { cls: "warn", text: `${tr("cooldown")} ${cooling.cooldown_remaining_secs}s` };
     }
-    const keys = (p.accounts ?? []).map((a: any) => a.api_key).filter(Boolean);
     if ((p.accounts?.length ?? 0) > 1) {
       const ready = runtimes.filter((a: any) => a.status === "ready").length;
       return { cls: ready > 0 ? "ok" : "warn", text: `${ready}/${p.accounts.length} ${tr("ready")}` };
     }
-    if (keys.length === 1) {
-      return { cls: "ok", text: maskKey(keys[0]) };
-    }
     if (p.plugin) {
       return { cls: "ok", text: tr("plugin_provider") };
     }
-    return { cls: p.enabled ? "ok" : "err", text: p.enabled ? tr("ready") : tr("disabled") };
+    return { cls: "ok", text: tr("ready") };
   };
 
   if (showCatalog) {
@@ -1094,7 +1092,15 @@ function ProviderEditor({ provider, runtimes, lang, onSaved, onDeleted, refresh,
   const [strategy, setStrategy] = useState(provider.account_strategy || "order");
   const [modelsList, setModelsList] = useState<string[]>(provider.models ?? []);
   const [newModel, setNewModel] = useState("");
-  const [accts, setAccts] = useState<any[]>(provider.accounts ?? []);
+  const [accts, setAccts] = useState<any[]>(() =>
+    (provider.accounts ?? []).map((a: any) => ({
+      id: a.id,
+      weight: a.weight ?? 1,
+      enabled: a.enabled ?? true,
+      has_existing_key: Boolean(a.api_key),
+      new_key: "",
+    })),
+  );
   const [newAccId, setNewAccId] = useState("");
   const [newAccKey, setNewAccKey] = useState("");
   const [testing, setTesting] = useState(false);
@@ -1110,7 +1116,7 @@ function ProviderEditor({ provider, runtimes, lang, onSaved, onDeleted, refresh,
   const addAccount = () => {
     const aid = newAccId.trim() || `acct-${accts.length + 1}`;
     if (accts.some((a) => a.id === aid)) return;
-    setAccts([...accts, { id: aid, api_key: newAccKey.trim(), weight: 1, enabled: true }]);
+    setAccts([...accts, { id: aid, weight: 1, enabled: true, has_existing_key: false, new_key: newAccKey.trim() }]);
     setNewAccId("");
     setNewAccKey("");
   };
@@ -1125,7 +1131,12 @@ function ProviderEditor({ provider, runtimes, lang, onSaved, onDeleted, refresh,
           base_url: baseUrl.trim(),
           account_strategy: strategy,
           models: modelsList,
-          accounts: accts,
+          accounts: accts.map((a) => ({
+            id: a.id,
+            api_key: a.new_key.trim() ? a.new_key.trim() : a.has_existing_key ? "****" : "",
+            weight: a.weight,
+            enabled: a.enabled,
+          })),
         }),
       });
       await onSaved();
@@ -1223,11 +1234,12 @@ function ProviderEditor({ provider, runtimes, lang, onSaved, onDeleted, refresh,
               <input
                 class="input mono"
                 style={{ flex: 1 }}
-                value={a.api_key}
-                placeholder={tr("api_key_ph")}
+                type="password"
+                value={a.new_key}
+                placeholder={a.has_existing_key ? tr("key_configured_keep_ph") : tr("api_key_ph")}
                 onInput={(e) => {
                   const val = (e.target as HTMLInputElement).value;
-                  setAccts(accts.map((x, i) => (i === idx ? { ...x, api_key: val } : x)));
+                  setAccts(accts.map((x, i) => (i === idx ? { ...x, new_key: val } : x)));
                 }}
               />
               {rt && (

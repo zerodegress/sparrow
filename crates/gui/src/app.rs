@@ -22,7 +22,7 @@ use crate::client::{
 };
 use crate::presets::{
     Lang, PRESETS, PresetCategory, ProviderPreset, agent_meta, agent_meta_for, extract_host,
-    format_duration, humanize_group, lookup_provider_meta, mask_key, protocol_label, strategy_desc,
+    format_duration, humanize_group, lookup_provider_meta, protocol_label, strategy_desc,
     strategy_label,
 };
 
@@ -1157,7 +1157,9 @@ impl SparrowApp {
             let prov_rts: Vec<_> = runtimes.iter().filter(|a| a.provider == prov.id).collect();
             let cooling = prov_rts.iter().find(|a| a.status == "cooldown");
 
-            let (dot_col, health_txt, health_fg) = if let Some(c) = cooling {
+            let (dot_col, health_txt, health_fg) = if !prov.enabled {
+                (p.red, self.tr("已禁用", "Disabled").to_string(), p.red)
+            } else if let Some(c) = cooling {
                 (p.amber, format!("{} {}s", self.tr("冷却中", "Cooldown"), c.cooldown_remaining_secs), p.amber)
             } else if prov.accounts.len() > 1 {
                 let ready = prov_rts.iter().filter(|a| a.status == "ready").count();
@@ -1166,16 +1168,10 @@ impl SparrowApp {
                     format!("{}/{} {}", ready, prov.accounts.len(), self.tr("就绪", "ready")),
                     if ready > 0 { p.green } else { p.amber },
                 )
-            } else if let Some(first_key) = prov.accounts.first().map(|a| a.api_key.as_str()).filter(|k| !k.is_empty()) {
-                (p.green, mask_key(first_key), p.green)
             } else if prov.plugin.is_some() {
                 (p.green, self.tr("插件供应商", "Plugin provider").to_string(), p.green)
             } else {
-                (
-                    if prov.enabled { p.green } else { p.red },
-                    if prov.enabled { self.tr("就绪", "Ready").to_string() } else { self.tr("已禁用", "Disabled").to_string() },
-                    if prov.enabled { p.green } else { p.red },
-                )
+                (p.green, self.tr("就绪", "Ready").to_string(), p.green)
             };
 
             let used_agents: Vec<_> = wiring
@@ -1442,7 +1438,15 @@ impl SparrowApp {
                             .border_color(p.line_2)
                             .child(self.dot(if is_cool { p.amber } else { p.green }))
                             .child(div().w(px(90.0)).text_size(px(12.0)).font_weight(FontWeight::SEMIBOLD).text_color(p.fg).child(acc.id.clone()))
-                            .child(div().flex_1().text_size(px(11.5)).text_color(p.muted).child(mask_key(&acc.api_key)))
+                            .child(div().flex_1().text_size(px(11.5)).text_color(p.muted).child(if acc.api_key.is_empty() {
+                                if draft.plugin.is_some() {
+                                    self.tr("插件鉴权", "Plugin auth")
+                                } else {
+                                    self.tr("无需密钥", "No key")
+                                }
+                            } else {
+                                self.tr("已配置密钥", "Key configured")
+                            }))
                             .when_some(rt, |d, r| {
                                 d.child(
                                     div()

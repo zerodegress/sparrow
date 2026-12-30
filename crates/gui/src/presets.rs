@@ -416,23 +416,6 @@ pub fn agent_meta_for(item: &crate::client::WiringItem) -> AgentMeta {
     base
 }
 
-pub fn mask_key(key: &str) -> String {
-    let t = key.trim();
-    if t.is_empty() || t.contains("...") {
-        return t.to_string();
-    }
-    let chars: Vec<char> = t.chars().collect();
-    if chars.len() <= 8 {
-        let head: String = chars.iter().take(2).collect();
-        let tail: String = chars.iter().rev().take(2).rev().collect();
-        format!("{head}...{tail}")
-    } else {
-        let head: String = chars.iter().take(4).collect();
-        let tail: String = chars.iter().rev().take(4).rev().collect();
-        format!("{head}...{tail}")
-    }
-}
-
 pub fn protocol_label(proto: &str) -> &'static str {
     match proto {
         "openai_chat" => "OpenAI Chat",

@@ -368,14 +368,6 @@ export function agentMeta(
   };
 }
 
-export function maskKey(key: string): string {
-  const trimmed = (key || "").trim();
-  if (!trimmed) return "";
-  if (trimmed.includes("...")) return trimmed;
-  if (trimmed.length <= 8) return `${trimmed.slice(0, 2)}...${trimmed.slice(-2)}`;
-  return `${trimmed.slice(0, 4)}...${trimmed.slice(-4)}`;
-}
-
 export function formatDuration(secs: number): string {
   if (!secs || secs < 60) return `${secs || 0}s`;
   const m = Math.floor(secs / 60);
