@@ -455,21 +455,135 @@ async fn handle_wire(cli: &Cli, cfg_path: &Path, cmd: &WireCmd) -> Result<()> {
     Ok(())
 }
 
+async fn discover_plugin_providers(
+    plugins: &[sparrow_core::PluginConfig],
+    staged_auth_json: Option<&str>,
+    warnings: &mut Vec<String>,
+) -> Vec<sparrow_core::ProviderConfig> {
+    let provider_plugins: Vec<sparrow_core::PluginConfig> = plugins
+        .iter()
+        .filter(|p| p.enabled && sparrow_plugin_runtime::discovery::classify(p).has_provider())
+        .cloned()
+        .collect();
+    if provider_plugins.is_empty() {
+        return Vec::new();
+    }
+
+    let tmp_dir = std::env::temp_dir().join(format!("sparrow-import-sidecar-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let _ = std::fs::create_dir_all(&tmp_dir);
+    if let Some(auth_json) = staged_auth_json {
+        let _ = config::write_atomic(&tmp_dir.join("plugin-auth.json"), auth_json.as_bytes());
+    }
+
+    let sidecar = sparrow_plugin_runtime::SidecarManager::new(Some(tmp_dir.clone()));
+    sidecar.configure(provider_plugins.clone());
+    let res = sidecar.list_providers().await;
+    sidecar.shutdown().await;
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+
+    match res {
+        Ok(list) => list
+            .into_iter()
+            .filter(|sp| !sp.id.is_empty() && !sp.id.contains('/'))
+            .map(|sp| {
+                let protocol = match sp.protocol.as_str() {
+                    "openai_responses" | "responses" => Protocol::OpenaiResponses,
+                    "anthropic" => Protocol::Anthropic,
+                    "gemini" => Protocol::Gemini,
+                    _ => Protocol::OpenaiChat,
+                };
+                let accounts = if sp.accounts.is_empty() {
+                    vec![sparrow_core::AccountConfig { id: "default".into(), api_key: String::new(), weight: 1, enabled: true }]
+                } else {
+                    sp.accounts
+                        .into_iter()
+                        .map(|a| sparrow_core::AccountConfig { id: a.id, api_key: String::new(), weight: 1, enabled: true })
+                        .collect()
+                };
+                sparrow_core::ProviderConfig {
+                    id: sp.id.clone(),
+                    protocol,
+                    base_url: sp.base_url,
+                    plugin: Some(sp.id),
+                    models: sp.models,
+                    account_strategy: Strategy::Order,
+                    cooldown_secs: 60,
+                    headers: Default::default(),
+                    enabled: true,
+                    accounts,
+                }
+            })
+            .collect(),
+        Err(e) => {
+            warnings.push(format!("sidecar plugin provider discovery failed ({e}); using static package metadata fallback"));
+            import::static_plugin_providers(&provider_plugins)
+        }
+    }
+}
+
 async fn handle_import(cli: &Cli, cfg_path: &Path, cmd: &ImportCmd) -> Result<()> {
     let ImportCmd::Magpie { providers, plugins, dry_run, overwrite } = cmd;
     let magpie_dir = magpie_config_dir();
     let prov_path = providers.clone().unwrap_or_else(|| magpie_dir.join("providers.json"));
     let plug_path = plugins.clone().unwrap_or_else(|| magpie_dir.join("plugins.json"));
+    let magpie_auth_path = plug_path.parent().unwrap_or(&magpie_dir).join("plugin-auth.json");
+    let sparrow_auth_path = cfg_path.parent().map(|p| p.join("plugin-auth.json"));
 
     let mut cfg = config::load(cfg_path)?;
     let mut warnings = Vec::new();
     let mut added_providers = 0usize;
     let mut added_groups = 0usize;
     let mut added_plugins = 0usize;
+    let mut added_auth = 0usize;
+    let mut merged_auth_json: Option<String> = None;
 
+    // 1. Import plugins first so plugin-backed providers can be discovered.
+    if plug_path.exists() {
+        let text = std::fs::read_to_string(&plug_path).with_context(|| format!("reading {}", plug_path.display()))?;
+        let plug_dir = plug_path.parent().map(|p| p.join("plugins"));
+        let report = import::import_magpie_plugins(&text, plug_dir.as_deref())?;
+        warnings.extend(report.warnings);
+        for pl in report.plugins {
+            if let Some(slot) = cfg.plugins.iter_mut().find(|x| x.id == pl.id) {
+                if *overwrite {
+                    *slot = pl;
+                    added_plugins += 1;
+                } else {
+                    warnings.push(format!("skipped existing plugin {:?} (use --overwrite to replace)", pl.id));
+                }
+            } else {
+                cfg.plugins.push(pl);
+                added_plugins += 1;
+            }
+        }
+    } else if plugins.is_some() {
+        bail!("plugins file not found: {}", plug_path.display());
+    }
+
+    // 2. Stage merged plugin-auth.json (never mutating files on --dry-run).
+    if magpie_auth_path.exists() {
+        let magpie_auth_text =
+            std::fs::read_to_string(&magpie_auth_path).with_context(|| format!("reading {}", magpie_auth_path.display()))?;
+        let existing_auth_text = sparrow_auth_path
+            .as_deref()
+            .filter(|p| p.exists())
+            .map(std::fs::read_to_string)
+            .transpose()
+            .context("reading existing plugin-auth.json")?;
+        let (merged, count) = import::merge_plugin_auth(&magpie_auth_text, existing_auth_text.as_deref(), *overwrite)?;
+        added_auth = count;
+        merged_auth_json = Some(merged);
+    }
+
+    // 3. Lazily discover plugin-backed providers (never spawns Bun when none exist).
+    let discovered_plugin_providers = discover_plugin_providers(&cfg.plugins, merged_auth_json.as_deref(), &mut warnings).await;
+
+    // 4. Import providers & groups, merging plugin providers and flattening nested groups.
+    let existing_ids: std::collections::HashSet<String> = cfg.providers.iter().map(|p| p.id.clone()).collect();
     if prov_path.exists() {
         let text = std::fs::read_to_string(&prov_path).with_context(|| format!("reading {}", prov_path.display()))?;
-        let report = import::import_magpie_providers(&text)?;
+        let report = import::import_magpie_providers_with_plugins(&text, &discovered_plugin_providers, &existing_ids)?;
         warnings.extend(report.warnings);
         for p in report.providers {
             if let Some(slot) = cfg.providers.iter_mut().find(|x| x.id == p.id) {
@@ -499,35 +613,37 @@ async fn handle_import(cli: &Cli, cfg_path: &Path, cmd: &ImportCmd) -> Result<()
         }
     } else if providers.is_some() {
         bail!("providers file not found: {}", prov_path.display());
-    }
-
-    if plug_path.exists() {
-        let text = std::fs::read_to_string(&plug_path).with_context(|| format!("reading {}", plug_path.display()))?;
-        let plug_dir = plug_path.parent().map(|p| p.join("plugins"));
-        let report = import::import_magpie_plugins(&text, plug_dir.as_deref())?;
-        warnings.extend(report.warnings);
-        for pl in report.plugins {
-            if let Some(slot) = cfg.plugins.iter_mut().find(|x| x.id == pl.id) {
+    } else {
+        for p in discovered_plugin_providers {
+            if let Some(slot) = cfg.providers.iter_mut().find(|x| x.id == p.id) {
                 if *overwrite {
-                    *slot = pl;
-                    added_plugins += 1;
+                    *slot = p;
+                    added_providers += 1;
                 } else {
-                    warnings.push(format!("skipped existing plugin {:?} (use --overwrite to replace)", pl.id));
+                    warnings.push(format!("skipped existing provider {:?} (use --overwrite to replace)", p.id));
                 }
             } else {
-                cfg.plugins.push(pl);
-                added_plugins += 1;
+                cfg.providers.push(p);
+                added_providers += 1;
             }
         }
-    } else if plugins.is_some() {
-        bail!("plugins file not found: {}", plug_path.display());
     }
 
-    println!("imported: {added_providers} providers, {added_groups} groups, {added_plugins} plugins");
+    if added_auth > 0 {
+        println!("imported: {added_providers} providers, {added_groups} groups, {added_plugins} plugins, {added_auth} plugin credentials");
+    } else {
+        println!("imported: {added_providers} providers, {added_groups} groups, {added_plugins} plugins");
+    }
     for w in &warnings {
         println!("warning: {w}");
     }
     if !dry_run {
+        if added_auth > 0
+            && let (Some(auth_path), Some(auth_json)) = (&sparrow_auth_path, &merged_auth_json)
+        {
+            config::write_atomic(auth_path, auth_json.as_bytes())?;
+            println!("saved credentials to {}", auth_path.display());
+        }
         cfg.ensure_defaults();
         config::save(cfg_path, &cfg)?;
         println!("saved to {}", cfg_path.display());
